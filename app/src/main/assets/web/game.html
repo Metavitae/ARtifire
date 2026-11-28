@@ -17,10 +17,11 @@ canvas{display:block;position:fixed;inset:0}
 .em.kept{background:var(--ember);opacity:1;box-shadow:0 0 10px var(--ember)}
 .em.lost{border-color:#4a5a78;opacity:.8;background:linear-gradient(45deg,transparent 42%,#4a5a78 42%,#4a5a78 58%,transparent 58%)}
 #help{position:fixed;top:calc(64px + var(--safe-t));inset-inline-end:16px;width:40px;height:40px;border-radius:50%;border:1.5px solid rgba(57,200,255,.5);background:rgba(4,7,20,.5);color:var(--ink);font:700 18px system-ui;pointer-events:auto}
-#bottom{bottom:0;padding:0 16px calc(18px + var(--safe-b));display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
-.turn{pointer-events:auto;width:76px;height:76px;border-radius:50%;border:2px solid var(--heat);background:rgba(57,200,255,.10);color:var(--ink);font:700 30px/1 system-ui;box-shadow:0 0 18px color-mix(in srgb,var(--heat) 40%,transparent),inset 0 0 14px color-mix(in srgb,var(--heat) 18%,transparent);touch-action:none}
+#pad{position:fixed;bottom:calc(18px + var(--safe-b));left:16px;display:flex;gap:12px;transition:left .35s cubic-bezier(.2,.8,.2,1)}
+body.arrows-right #pad{left:calc(100% - 16px - 164px)}
+.turn{pointer-events:auto;width:76px;height:76px;flex:none;border-radius:50%;border:2px solid var(--heat);background:rgba(57,200,255,.10);color:var(--ink);font:700 30px/1 system-ui;box-shadow:0 0 18px color-mix(in srgb,var(--heat) 40%,transparent),inset 0 0 14px color-mix(in srgb,var(--heat) 18%,transparent);touch-action:none}
 .turn.on{background:color-mix(in srgb,var(--heat) 30%,transparent);transform:scale(.95)}
-#hint{flex:1;text-align:center;padding-bottom:26px;color:var(--dim);font:600 12px/1.35 system-ui;letter-spacing:.06em}
+#hint{position:fixed;inset-inline:16px;bottom:calc(110px + var(--safe-b));text-align:center;pointer-events:none;color:var(--dim);font:600 12px/1.35 system-ui;letter-spacing:.06em}
 #msg{position:fixed;inset-inline:0;top:38%;text-align:center;font:900 26px/1.1 system-ui;letter-spacing:.06em;pointer-events:none;opacity:0;transition:opacity .25s,transform .25s;transform:translateY(8px)}
 #msg.on{opacity:1;transform:none}
 #msg small{display:block;margin-top:6px;font:600 13px system-ui;letter-spacing:.1em;color:var(--dim)}
@@ -52,13 +53,10 @@ canvas{display:block;position:fixed;inset:0}
   <div id="tray"></div>
 </div>
 <button id="help" aria-label="?">?</button>
-<div class="hud" id="bottom">
-  <button class="turn" id="left" aria-label="turn left">◀</button>
-  <div id="hint"></div>
-  <button class="turn" id="right" aria-label="turn right">▶</button>
-</div>
+<div id="hint"></div>
+<div id="pad"><button class="turn" id="left" aria-label="turn left">◀</button><button class="turn" id="right" aria-label="turn right">▶</button></div>
 <div id="msg"></div>
-<div class="sheet" id="how"><div class="card"><h2 id="howT"></h2><div id="howSteps"></div><div class="btns"><button id="howGo"></button><button id="howEnd" class="sec"></button></div></div></div>
+<div class="sheet" id="how"><div class="card"><h2 id="howT"></h2><div id="howSteps"></div><div class="btns"><button id="handBtn" class="sec"></button><button id="howGo"></button><button id="howEnd" class="sec"></button></div></div></div>
 <div class="sheet" id="end"><div class="card"><h2 id="endT"></h2><div id="rows"></div><div class="total"><span id="totL"></span><span id="tot">0</span></div><div class="best" id="best"></div>
   <div class="btns"><button id="next"></button><button id="again" class="sec"></button><button id="home" class="sec"></button></div></div></div>
 <script type="module" src="game.js"></script>

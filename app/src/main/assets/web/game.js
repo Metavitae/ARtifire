@@ -22,7 +22,13 @@ const KEEP_R = R + 0.9;        // pull an ember this far from the middle: kept
 const TIP_R = 0.10, EMBER_ZAP_R = 0.22;   // how close to a wire counts as touching it
 const ZAP_PTS = -30, EMBER_PTS = 100, CLEAN_HANDS = 300, NOT_ONE_LOST = 200;
 const EMBER_SPEED = 6;         // the ember follows the tongs this fast; pull faster and it slips out
-const SLIP_GAP = 1.1;
+const SLIP_GAP = 1.5;
+// steady tongs (founder, Nov 28: players hold the phone in ONE hand while pulling with the other, so hands tremble):
+// the tongs follow real moves and ignore small trembles (a One-Euro filter on the finger), and a pinch NEAR an ember
+// is enough: it jumps into the tongs. In AR (later) the tongs stay anchored to the tower, so a moving phone does not move them.
+const STEADY = { minCutoff: 1.0, beta: 0.012, dCutoff: 1.0 };
+const GRAB_WORLD = 1.0, GRAB_SCREEN = 72;   // how near counts as "near an ember": in the tower, or on the screen
+const ZAP_COOLDOWN = 0.6;
 const TURN_SPEED = 1.5;        // radians per second
 const FINGER_LIFT = 84;        // the tongs sit above your finger so you can see what you grab (css px)
 const levelSpec = (n) => ({ pieces: Math.min(16 + 2 * n, 34), embers: Math.min(2 + n, 8), colour: HEAT[Math.min(5, Math.floor((n - 1) / 2))] });
@@ -232,9 +238,27 @@ for (const [id, dir] of [['left', -1], ['right', 1]]) {
   const off = () => { if (turnDir === dir) turnDir = 0; b.classList.remove('on'); };
   b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('lostpointercapture', off);
 }
+// tongsHand 'right' = the right hand pulls, the left hand holds the phone: arrows on the LEFT (and the other way round).
+// Chosen in "How to play"; it also switches by itself when 4 of the last 5 tongs touches start clearly on the other side.
+let tongsHand = localStorage.getItem('artifire.hand') || 'right';
+const handStarts = [];
+function setHand(h, save = true) {
+  tongsHand = h; document.body.classList.toggle('arrows-left', h === 'right'); document.body.classList.toggle('arrows-right', h === 'left');
+  if (save) localStorage.setItem('artifire.hand', h);
+  const b = $('handBtn'); if (b) b.textContent = T('Tongs hand: ', 'Mano de las pinzas: ') + (h === 'right' ? T('RIGHT', 'DERECHA') : T('LEFT', 'IZQUIERDA'));
+}
+function noteHand(x) {
+  handStarts.push(x / innerWidth); if (handStarts.length > 5) handStarts.shift();
+  if (handStarts.length < 5) return;
+  const r = handStarts.filter(v => v > 0.62).length, l = handStarts.filter(v => v < 0.38).length;
+  if (r >= 4 && tongsHand !== 'right') { setHand('right'); handStarts.length = 0; }
+  else if (l >= 4 && tongsHand !== 'left') { setHand('left'); handStarts.length = 0; }
+}
+setHand(tongsHand, false);
 const cv = renderer.domElement;
 cv.addEventListener('pointerdown', (e) => {
   fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: e.pointerType === 'mouse' });
+  if (fingers.size === 1 && e.pointerType !== 'mouse' && phase === 'play') noteHand(e.clientX);
   if (fingers.size === 2) pinch0 = pinchDist();
   if (e.pointerType === 'mouse') setGrip(true);
 });
@@ -246,17 +270,29 @@ const up = (e) => {
   const f = fingers.get(e.pointerId); fingers.delete(e.pointerId);
   if (f && f.mouse) { setGrip(false); tipScreen = { x: e.clientX, y: e.clientY }; return; }
   if (fingers.size < 2) setGrip(false);
-  if (fingers.size === 0) tipScreen = null;
+  if (fingers.size === 0) { tipScreen = null; fx1.reset(); fy1.reset(); }
 };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+function oneEuro() {
+  let x = null, dx = 0, tPrev = 0;
+  const alpha = (cut, dt) => { const r = 2 * Math.PI * cut * dt; return r / (r + 1); };
+  return { reset() { x = null; }, f(v, t) {
+    if (x === null) { x = v; tPrev = t; dx = 0; return v; }
+    const dt = Math.max(1 / 240, t - tPrev); tPrev = t;
+    const d = (v - x) / dt; dx += alpha(STEADY.dCutoff, dt) * (d - dx);
+    x += alpha(STEADY.minCutoff + STEADY.beta * Math.abs(dx), dt) * (v - x); return x;
+  } };
+}
+const fx1 = oneEuro(), fy1 = oneEuro();
+function steady(raw) { const t = performance.now() / 1000; return { x: fx1.f(raw.x, t), y: fy1.f(raw.y, t) }; }
 function pinchDist() { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); }
 function readFingers() {
   const fs = [...fingers.values()];
   if (!fs.length) return;
-  if (fs[0].mouse) { tipScreen = { x: fs[0].x, y: fs[0].y }; return; }
-  if (fs.length === 1) { tipScreen = { x: fs[0].x, y: fs[0].y - FINGER_LIFT }; jaw = 1; return; }
+  if (fs[0].mouse) { tipScreen = steady({ x: fs[0].x, y: fs[0].y }); return; }
+  if (fs.length === 1) { tipScreen = steady({ x: fs[0].x, y: fs[0].y - FINGER_LIFT }); jaw = 1; return; }
   const [a, b] = fs, d = Math.hypot(a.x - b.x, a.y - b.y);
-  tipScreen = { x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) - FINGER_LIFT };
+  tipScreen = steady({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) - FINGER_LIFT });
   jaw = Math.max(0, Math.min(1, d / Math.max(80, pinch0)));
   if (!gripping && (d / pinch0 < 0.62 || d < 60)) setGrip(true);
   else if (gripping && d / pinch0 > 0.8 && d > 80) setGrip(false);
@@ -264,9 +300,14 @@ function readFingers() {
 function setGrip(on) {
   if (on === gripping) return; gripping = on;
   if (on) {
-    if (phase !== 'play') return;
-    let best = null, bd = 0.62;
-    for (const e of embers) if (e.state === 'in' || e.state === 'falling') { const d = e.mesh.position.distanceTo(tip); if (d < bd) { bd = d; best = e; } }
+    if (phase !== 'play' || !tipScreen) return;
+    let best = null, bd = 1e9;
+    for (const e of embers) if (e.state === 'in' || e.state === 'falling') {
+      const d = e.mesh.position.distanceTo(tip), v = e.mesh.position.clone().project(cam);
+      const sd = Math.hypot((v.x + 1) / 2 * innerWidth - tipScreen.x, (1 - v.y) / 2 * innerHeight - tipScreen.y);
+      const near = d < GRAB_WORLD || (sd < GRAB_SCREEN && Math.abs(e.mesh.position.dot(_n)) < 0.6);
+      if (near && d < bd) { bd = d; best = e; }
+    }
     if (best) grab(best); else play('rim_1', 1.4, 0.25);
   } else if (held) letGo();
 }
@@ -274,7 +315,7 @@ function grab(e) {
   held = e; e.state = 'held'; e.frozen = false;
   e.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
   grace = new Set(touching); for (const it of items) if (!it.isEmber && it.edges && edgeDist(it, e.mesh.position) < EMBER_ZAP_R + 0.05) grace.add(it);
-  lastEmber.copy(e.mesh.position); hadEmber = e;
+  lastEmber.copy(e.mesh.position); hadEmber = e; e.snap = 0.3;
   play('rim_1', 0.8, 0.6); buzz(15); hint(T('Pull it out, slowly', 'Sácala, despacio'));
 }
 function letGo(slipped) {
@@ -286,7 +327,7 @@ function letGo(slipped) {
 
 // ---------- the rules
 function zap(it, at) {
-  if (now - lastZap < 0.35) return; lastZap = now;
+  if (now - lastZap < ZAP_COOLDOWN) return; lastZap = now;
   zaps++; score += ZAP_PTS; streak = 1; updateScore();
   spark(at, heat()); it.flash = 0.3; zapSound(); buzz(40);
   const f = $('flash'); f.style.opacity = 0.55; setTimeout(() => f.style.opacity = 0, 90);
@@ -388,9 +429,10 @@ const _to = new THREE.Vector3();
 function carry(dt) {
   const e = held, p = e.mesh.position;
   if (!tipOn) { letGo(true); return; }
+  if (e.snap > 0) e.snap -= dt;   // just gripped: it is still jumping into the tongs, it cannot slip yet
   _to.subVectors(tip, p); const d = _to.length();
-  if (d > SLIP_GAP) { letGo(true); return; }
-  const step = Math.min(d, EMBER_SPEED * dt); if (d > 1e-6) _to.multiplyScalar(step / d);
+  if (d > SLIP_GAP && !(e.snap > 0)) { letGo(true); return; }
+  const step = Math.min(d, (e.snap > 0 ? EMBER_SPEED * 2 : EMBER_SPEED) * dt); if (d > 1e-6) _to.multiplyScalar(step / d);
   const np = p.clone().add(_to); np.y = Math.max(EMBER_R + 0.1, np.y);
   e.body.setNextKinematicTranslation(np); p.copy(np);
   if (Math.hypot(np.x, np.z) > KEEP_R) keep(e);
@@ -538,19 +580,21 @@ $('home').onclick = () => { if (history.length > 1) history.back(); else locatio
 function showHow() {
   $('howT').textContent = T('How to play', 'Cómo se juega');
   const steps = [
-    ['◀ ▶', T('<em>Turn the tower</em> to find an ember through the glass.', '<em>Gira la torre</em> para encontrar una brasa a través del cristal.')],
+    ['◀ ▶', T('<em>Turn the tower</em> with the thumb of the hand that holds the phone. The arrows sit on that side.', '<em>Gira la torre</em> con el pulgar de la mano que sostiene el teléfono. Las flechas están de ese lado.')],
     ['1', T('<em>One finger</em> moves the tongs. They reach into the tower on the bright sheet facing you.', '<em>Un dedo</em> mueve las pinzas. Entran a la torre por la hoja brillante frente a ti.')],
-    ['2', T('<em>Pinch two fingers</em> to grip an ember. Pull it out of the tower, slowly. Open your fingers and it falls.', '<em>Pellizca con dos dedos</em> para agarrar una brasa. Sácala de la torre, despacio. Si abres los dedos, se cae.')],
+    ['2', T('<em>Pinch two fingers</em> near an ember: it jumps into the tongs. Pull it out of the tower, slowly. Open your fingers and it falls.', '<em>Pellizca con dos dedos</em> cerca de una brasa: salta a las pinzas. Sácala de la torre, despacio. Si abres los dedos, se cae.')],
     ['⚡', T('Every glowing edge is <em>live</em>: touching one zaps you, −30. An ember that falls to the table is lost.', 'Cada borde brillante <em>tiene corriente</em>: si lo tocas, te da un toque, −30. Una brasa que cae a la mesa se pierde.')],
   ];
   $('howSteps').innerHTML = steps.map(([b, p]) => '<div class="step"><b>' + b + '</b><p>' + p + '</p></div>').join('');
   $('howGo').textContent = T('Play', 'A jugar');
+  setHand(tongsHand, false);
   const ending = $('howEnd'); ending.textContent = T('End this level', 'Terminar este nivel'); ending.style.display = phase === 'play' && localStorage.getItem('artifire.how') ? '' : 'none';
   $('how').classList.add('on');
 }
 $('howEnd').onclick = () => { $('how').classList.remove('on'); if (phase === 'play') { for (const e of embers) if (e.state === 'in' || e.state === 'falling' || e.state === 'held') { if (e === held) held = null; e.state = 'lost'; lost++; e.mesh.setColour(0x3a4660); } updateTray(); phase = 'ending'; showEnd(); } };
 $('howGo').onclick = () => { $('how').classList.remove('on'); localStorage.setItem('artifire.how', '1'); };
 $('help').onclick = showHow;
+$('handBtn').onclick = () => setHand(tongsHand === 'right' ? 'left' : 'right');
 $('ptsLbl').textContent = T('POINTS', 'PUNTOS');
 
 // ---------- go
