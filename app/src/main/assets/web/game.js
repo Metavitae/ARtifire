@@ -1,37 +1,31 @@
-// ARtifire, the game (0.2.0): solo on the phone screen (founder's route 1, Nov 28 2026). Rules v5.
-// The tower falls into place with real physics (Rapier). Every piece that comes to rest is FROZEN: the tower never shakes
-// (founder, Nov 28: "the whole tower doesn't shake at all"). A piece moves again only if what it rests on is taken away.
-// Turn the tower with the arrows; one finger moves the tongs, pinch two fingers to grip; pull the embers out.
-// Every wire edge is live: touching one zaps (-30). An ember you pull out is kept; one that falls to the table is lost.
+// ARtifire, the game (0.3.0). Founder, Nov 28 2026: "It's like a Jenga tower. The only difference is that the pieces
+// are not just sticks: imagine the Tetris pieces being used to form a tower."
+// - The tower: the cube family of pieces.js (the Tetris-like ones) packed into a solid 4 x 4 column, no gaps.
+// - Embers sit in hollows in the tower's core. They only shine where there is a clear line from your eye to them: pull a
+//   piece out and an ember behind it shows through the hole the piece left. Turn the tower and the hole faces away: hidden.
+// - No tongs: touch a piece and slide your finger the way you think it comes out. Right way: it slides out. Wrong way: it
+//   drags, zaps (-30) and shoves its neighbours. Every move moves the tower a little, wrong ones a lot ("moves and
+//   wobbles are ok as you say"). The tower leans, standing still (never trembling); too much and it falls (real physics).
+// - Tap a shining ember to save it.
 import * as THREE from 'three';
 import * as RAPIER from './lib/rapier.mjs';
 import { LineSegments2 } from './lib/LineSegments2.js';
 import { LineSegmentsGeometry } from './lib/LineSegmentsGeometry.js';
 import { LineMaterial } from './lib/LineMaterial.js';
-import { PIECES, EMBER, makePiece, HEAT, EMBER_COLOUR, partsOf, edgesOf } from './pieces.js';
+import { PIECES, EMBER, makePiece, HEAT } from './pieces.js';
 
 const A = window.Android, ES = (navigator.language || '').toLowerCase().startsWith('es');
 const T = (en, es) => ES ? es : en;
 const $ = (id) => document.getElementById(id);
 const Q = new URLSearchParams(location.search);
 
-// ---------- tuning (Rules v5 values; numbers get tuned in tests)
-const R = 2.4;                 // tower radius (the invisible mould the pieces fall into)
-const EMBER_R = EMBER.r;
-const KEEP_R = R + 0.9;        // pull an ember this far from the middle: kept
-const TIP_R = 0.10, EMBER_ZAP_R = 0.22;   // how close to a wire counts as touching it
-const ZAP_PTS = -30, EMBER_PTS = 100, CLEAN_HANDS = 300, NOT_ONE_LOST = 200;
-const EMBER_SPEED = 6;         // the ember follows the tongs this fast; pull faster and it slips out
-const SLIP_GAP = 1.5;
-// steady tongs (founder, Nov 28: players hold the phone in ONE hand while pulling with the other, so hands tremble):
-// the tongs follow real moves and ignore small trembles (a One-Euro filter on the finger), and a pinch NEAR an ember
-// is enough: it jumps into the tongs. In AR (later) the tongs stay anchored to the tower, so a moving phone does not move them.
-const STEADY = { minCutoff: 1.0, beta: 0.012, dCutoff: 1.0 };
-const GRAB_WORLD = 1.0, GRAB_SCREEN = 72;   // how near counts as "near an ember": in the tower, or on the screen
-const ZAP_COOLDOWN = 0.6;
-const TURN_SPEED = 1.5;        // radians per second
-const FINGER_LIFT = 84;        // the tongs sit above your finger so you can see what you grab (css px)
-const levelSpec = (n) => ({ pieces: Math.min(16 + 2 * n, 34), embers: Math.min(2 + n, 8), colour: HEAT[Math.min(5, Math.floor((n - 1) / 2))] });
+// ---------- tuning (numbers get tuned in tests)
+const W = 4;                                   // the tower is W x W cells wide
+const ZAP_PTS = -30, EMBER_PTS = 100, CLEAN_HANDS = 300, NOT_ONE_LOST = 200, STEADY_HAND = 150;
+const WOBBLE_MOVE = 1, WOBBLE_WRONG = 3, WOBBLE_PER_BLOCKER = 2, WOBBLE_DROP = 2;
+const SWIPE_PX = 26;                           // slide this far to make the move
+const TURN_SPEED = 1.5;
+const levelSpec = (n) => ({ h: Math.min(8 + n, 14), embers: Math.min(2 + n, 7), maxWobble: Math.max(12, 26 - 1.5 * (n - 1)), colour: HEAT[Math.min(5, Math.floor((n - 1) / 2))] });
 const LEVELS = 12;
 
 // ---------- seeded randomness: the same seed builds the same tower
@@ -61,464 +55,432 @@ addEventListener('pointerdown', () => { if (AC.state !== 'running') AC.resume();
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(1.75, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight); renderer.setClearColor(0x040714);
 document.body.prepend(renderer.domElement);
-const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.1, 200);
-scene.fog = new THREE.Fog(0x040714, 18, 40);
+const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 200);
 const RES = new THREE.Vector2(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio());
-const lineMats = [];   // every LineMaterial, so a resize can fix their pixel widths
 function wire(positions, colour, width, opacity = 1) {
   const g = new LineSegmentsGeometry(); g.setPositions(positions);
-  const m = new LineMaterial({ color: colour, linewidth: width, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending, resolution: RES });
-  lineMats.push(m); return new LineSegments2(g, m);
+  return new LineSegments2(g, new LineMaterial({ color: colour, linewidth: width, transparent: true, opacity, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, resolution: RES }));
 }
 addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix();
   RES.set(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio());
 });
-
-// the turntable: a dark disc with a glowing rim and marks (the marks show the turning)
+// the turntable
 const table = new THREE.Group(); scene.add(table);
-table.add(new THREE.Mesh(new THREE.CircleGeometry(4.6, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x07102a })));
+const disc = new THREE.Mesh(new THREE.CircleGeometry(4.6, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x07102a, depthWrite: false })); disc.renderOrder = -2; table.add(disc);
 const rimPts = [], markPts = [];
 for (let i = 0; i < 96; i++) { const a = i / 96 * Math.PI * 2, b = (i + 1) / 96 * Math.PI * 2; rimPts.push(4.6 * Math.cos(a), 0.01, 4.6 * Math.sin(a), 4.6 * Math.cos(b), 0.01, 4.6 * Math.sin(b)); }
 for (let i = 0; i < 24; i++) { const a = i / 24 * Math.PI * 2, r0 = i % 6 ? 4.25 : 3.9; markPts.push(r0 * Math.cos(a), 0.01, r0 * Math.sin(a), 4.5 * Math.cos(a), 0.01, 4.5 * Math.sin(a)); }
 const rim = wire(rimPts, 0x39c8ff, 3, 0.9), marks = wire(markPts, 0x39c8ff, 2.5, 0.55); table.add(rim, marks);
 
-// the reach plane: where the tongs live (a faint sheet facing you, through the middle of the tower)
-const sheet = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.03, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
-scene.add(sheet);
-
-// the tongs: two glowing jaws that close when you pinch
-const tongs = new THREE.Group(); scene.add(tongs); tongs.visible = false;
-const jawGeo = new LineSegmentsGeometry(); jawGeo.setPositions(new Array(12).fill(0));
-const jawHalo = new LineSegments2(jawGeo, new LineMaterial({ color: 0xffb84a, linewidth: 18, transparent: true, opacity: 0.25, depthWrite: false, blending: THREE.AdditiveBlending, resolution: RES }));
-const jawCore = new LineSegments2(jawGeo, new LineMaterial({ color: 0xfff1cc, linewidth: 6, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending, resolution: RES }));
-lineMats.push(jawHalo.material, jawCore.material);
-const tipDot = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-tongs.add(jawHalo, jawCore, tipDot);
-for (const o of [jawHalo, jawCore, tipDot]) { o.material.depthTest = false; o.renderOrder = 20; }
+// the tower lives in one group: it leans as a whole when the wobble grows (standing still, never trembling)
+const tower = new THREE.Group(); scene.add(tower);
 
 // sparks
 const sparks = [];
-const sparkMat = new THREE.PointsMaterial({ size: 0.12, color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
 function spark(at, colour) {
-  const n = 22, g = new THREE.BufferGeometry(), p = new Float32Array(n * 3), v = [];
-  for (let i = 0; i < n; i++) { p.set([at.x, at.y, at.z], i * 3); const d = new THREE.Vector3().randomDirection().multiplyScalar(2 + Math.random() * 4); v.push(d); }
+  const n = 24, g = new THREE.BufferGeometry(), p = new Float32Array(n * 3), v = [];
+  for (let i = 0; i < n; i++) { p.set([at.x, at.y, at.z], i * 3); v.push(new THREE.Vector3().randomDirection().multiplyScalar(2 + Math.random() * 4)); }
   g.setAttribute('position', new THREE.BufferAttribute(p, 3));
-  const m = sparkMat.clone(); m.color.set(colour).lerp(new THREE.Color(0xffffff), 0.5);
-  const pts = new THREE.Points(g, m); scene.add(pts); sparks.push({ pts, v, life: 0.45 });
+  const m = new THREE.PointsMaterial({ size: 0.13, color: new THREE.Color(colour).lerp(new THREE.Color(0xffffff), 0.5), transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending });
+  const pts = new THREE.Points(g, m); pts.renderOrder = 30; scene.add(pts); sparks.push({ pts, v, life: 0.45 });
+}
+
+// ---------- the tower's pieces: the cube family in every turn they can take (+ small fillers to close the last gaps)
+const BLOCKS = PIECES.filter(p => p.kind === 'cubes');
+const FILLERS = [
+  { id: 'trio', en: 'Trio', es: 'Trío', kind: 'cubes', cells: [[0,0,0],[1,0,0],[2,0,0]] },
+  { id: 'bend', en: 'Bend', es: 'Codo', kind: 'cubes', cells: [[0,0,0],[1,0,0],[0,1,0]] },
+  { id: 'duo',  en: 'Duo',  es: 'Dúo',  kind: 'cubes', cells: [[0,0,0],[1,0,0]] },
+  { id: 'bit',  en: 'Bit',  es: 'Pieza', kind: 'cubes', cells: [[0,0,0]] },
+];
+function turnsOf(cells) {   // all the distinct 3D turns of a set of cubes (up to 24)
+  const rx = ([x, y, z]) => [x, -z, y], ry = ([x, y, z]) => [z, y, -x], seen = new Map();
+  const norm = (cs) => { const m = [0, 1, 2].map(k => Math.min(...cs.map(c => c[k]))); const n = cs.map(c => c.map((v, k) => v - m[k])).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]); return n; };
+  let frontier = [cells];
+  while (frontier.length) {
+    const next = [];
+    for (const cs of frontier) { const n = norm(cs), key = JSON.stringify(n); if (seen.has(key)) continue; seen.set(key, n); next.push(cs.map(rx), cs.map(ry)); }
+    frontier = next;
+  }
+  return [...seen.values()];
+}
+const TURNS = new Map([...BLOCKS, ...FILLERS].map(p => [p.id, turnsOf(p.cells)]));
+
+// grid: index of a cell; -1 empty, -2 ember, >=0 a piece
+let H = 10;
+const idx = (x, y, z) => (y * W + z) * W + x;
+const inside = (x, y, z) => x >= 0 && x < W && z >= 0 && z < W && y >= 0 && y < H;
+// a cell's middle in tower space (the tower stands centred on the table)
+const cellPos = (x, y, z, out = new THREE.Vector3()) => out.set(x - (W - 1) / 2, y + 0.5, z - (W - 1) / 2);
+
+function buildTower(r, emberCount) {
+  const grid = new Int16Array(W * W * H).fill(-1), pieces = [], emberCells = [];
+  // embers first: in the core (never on the outside), spread through the height
+  const core = []; for (let y = 1; y < H - 1; y++) for (let z = 1; z < W - 1; z++) for (let x = 1; x < W - 1; x++) core.push([x, y, z]);
+  for (let i = core.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [core[i], core[j]] = [core[j], core[i]]; }
+  for (const c of core) {
+    if (emberCells.length >= emberCount) break;
+    if (emberCells.some(e => Math.abs(e[1] - c[1]) < 2)) continue;   // never two on the same floor or right above each other
+    emberCells.push(c); grid[idx(...c)] = -2;
+  }
+  // then fill every other cell, bottom up, with a random piece in a random turn that fits
+  const shuffled = (a) => { const b = a.slice(); for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+  for (let y = 0; y < H; y++) for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) {
+    if (grid[idx(x, y, z)] !== -1) continue;
+    let placed = null;
+    for (const list of [shuffled(BLOCKS), FILLERS]) {
+      for (const p of list) {
+        for (const turn of shuffled(TURNS.get(p.id))) {
+          for (const a of turn) {   // put this cube of the piece on the empty cell
+            const cells = turn.map(c => [c[0] - a[0] + x, c[1] - a[1] + y, c[2] - a[2] + z]);
+            if (cells.every(c => inside(...c) && grid[idx(...c)] === -1)) { placed = { p, cells }; break; }
+          }
+          if (placed) break;
+        }
+        if (placed) break;
+      }
+      if (placed) break;
+    }
+    const id = pieces.length; pieces.push(placed);
+    for (const c of placed.cells) grid[idx(...c)] = id;
+  }
+  return { grid, pieces, emberCells };
 }
 
 // ---------- the game state
-let world, items = [], embers = [], walls = [], phase = 'build', level = 1, seed = 1;
-let theta = 0.6, turnDir = 0, top = 8, camTargetY = 4, camDist = 16;
-let score = 0, zaps = 0, kept = 0, lost = 0, streak = 1, keptPts = 0, lastZap = -9, now = 0, buildT = 0;
-const touching = new Set();  // pieces the tongs (or the held ember) touch now
-let grace = new Set();       // pieces already touched at the moment of gripping (no zap until let go of)
-
-function heat() { return levelSpec(level).colour; }
+let world = null, grid, pieces = [], embers = [], phase = 'build', level = 1, seed = 1;
+let theta = 0.65, turnDir = 0, camY = 5, camDist = 18, buildT = 0, now = 0;
+let score = 0, zaps = 0, kept = 0, lost = 0, streak = 1, keptPts = 0, moves = 0, wrongMoves = 0, wobble = 0, maxWobble = 20, leanDir = 0;
+let selected = null, anim = [];   // running animations: { t, dur, step(k), done() }
+const heat = () => levelSpec(level).colour;
 function setHeatCss() { document.documentElement.style.setProperty('--heat', '#' + heat().toString(16).padStart(6, '0')); }
 
+// the hidden-ember trick: every piece also writes an invisible "depth" copy of itself first. Embers are drawn after that
+// and only where no piece is in front of them, so they show only through holes. The glass and wires are depth-tested too:
+// you see the pieces facing you, and through a hole the pieces inside it (an X-ray of all 40 pieces was a white blur).
+// (pushed back a hair so the wires lying on a piece's own faces still pass the depth test)
+const occluderMat = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2 });
+
 function clearLevel() {
-  for (const it of items) scene.remove(it.mesh);
-  items = []; embers = []; walls = []; touching.clear(); grace = new Set();
+  for (const pc of pieces) if (pc.mesh) { pc.mesh.removeFromParent(); }
+  for (const e of embers) e.mesh.removeFromParent();
+  pieces = []; embers = []; anim = []; selected = null; falling = null;
   if (world) world.free(); world = null;
+  tower.quaternion.identity(); tower.position.set(0, 0, 0);
 }
 
 function startLevel(n, newSeed = true) {
   clearLevel(); level = n; if (newSeed) seed = (Q.get('seed') | 0) || (Date.now() & 0xffffff);
-  score = 0; zaps = 0; kept = 0; lost = 0; streak = 1; keptPts = 0; phase = 'build'; buildT = 0; held = null;
+  const spec = levelSpec(n); H = spec.h; maxWobble = spec.maxWobble;
+  score = 0; zaps = 0; kept = 0; lost = 0; streak = 1; keptPts = 0; moves = 0; wrongMoves = 0; wobble = 0; phase = 'build'; buildT = 0;
+  const r = rng(seed); leanDir = r() * Math.PI * 2;
   setHeatCss(); rim.material.color.set(heat()); marks.material.color.set(heat());
   $('lvlName').textContent = T('LEVEL ', 'NIVEL ') + n; $('lvlSub').textContent = T('the tower falls into place…', 'la torre cae en su lugar…');
-  world = new RAPIER.World({ x: 0, y: -18, z: 0 });
-  world.integrationParameters.numSolverIterations = 8;
-  // the table and the mould (the mould goes away once the tower stands)
-  world.createCollider(RAPIER.ColliderDesc.cuboid(6, 0.5, 6).setTranslation(0, -0.5, 0).setFriction(0.9));
-  for (let i = 0; i < 20; i++) {
-    const a = i / 20 * Math.PI * 2, c = RAPIER.ColliderDesc.cuboid(0.2, 20, R * Math.tan(Math.PI / 20) + 0.05)
-      .setTranslation((R + 0.2) * Math.cos(a), 20, (R + 0.2) * Math.sin(a)).setRotation(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a));
-    walls.push(world.createCollider(c));
-  }
-  // what falls, in order: the embers go in among the pieces so they end up inside
-  const r = rng(seed), spec = levelSpec(n), pool = PIECES.slice(), order = [];
-  for (let i = 0; i < spec.pieces; i++) order.push(pool.splice(Math.floor(r() * pool.length), 1)[0] || PIECES[Math.floor(r() * PIECES.length)]);
-  for (let e = 0; e < spec.embers; e++) order.splice(Math.round((0.25 + 0.55 * (e + 0.5) / spec.embers) * order.length) + e, 0, EMBER);
-  spawnQueue = order.map(p => ({ p, rx: r(), rz: r(), q: new THREE.Quaternion().setFromEuler(new THREE.Euler(r() * 6.3, r() * 6.3, r() * 6.3)) }));
-  updateTray(); updateScore(); hint(T('Watch where the embers land', 'Mira dónde caen las brasas'));
+  const built = buildTower(r, spec.embers); grid = built.grid;
+  const base = new THREE.Color(heat());
+  pieces = built.pieces.map((pl, id) => {
+    const min = [0, 1, 2].map(k => Math.min(...pl.cells.map(c => c[k]))), max = [0, 1, 2].map(k => Math.max(...pl.cells.map(c => c[k])));
+    const local = pl.cells.map(c => c.map((v, k) => v - min[k]));
+    const shape = { id: pl.p.id + '@' + JSON.stringify(local), kind: 'cubes', cells: local };
+    const tint = base.clone().lerp(new THREE.Color(0xffffff), 0.08 + 0.22 * r()).getHex();   // neighbours tell apart a little
+    const mesh = makePiece(shape, tint, { res: RES, body: 0.12 });
+    for (const k of ['body', 'halo', 'core']) { mesh.userData[k].material.depthTest = true; mesh.userData[k].renderOrder = 2; }
+    const occ = new THREE.Mesh(mesh.userData.body.geometry, occluderMat); occ.renderOrder = -1; occ.userData.piece = id; mesh.add(occ);
+    const home = cellPos((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2);
+    mesh.position.copy(home); mesh.position.y += 12; mesh.visible = false; tower.add(mesh);
+    return { id, p: pl.p, cells: pl.cells, mesh, occ, tint, home, push: new THREE.Vector3(), out: false, lowest: min[1] };
+  });
+  embers = built.emberCells.map(c => {
+    const mesh = makePiece(EMBER, 0xff6a10, { res: RES, body: 0.55, halo: 16, core: 4 });
+    mesh.userData.core.material.color.set(0xffc080); mesh.userData.halo.material.color.set(0xff5a00);
+    for (const k of ['body', 'halo', 'core']) { const m = mesh.userData[k].material; m.blending = THREE.NormalBlending; m.depthTest = true; mesh.userData[k].renderOrder = 0; }
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xff7a1a, transparent: true, depthTest: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    glow.scale.setScalar(1.6); glow.renderOrder = 1; mesh.add(glow);
+    const home = cellPos(...c); mesh.position.copy(home); mesh.position.y += 12; mesh.visible = false; tower.add(mesh);
+    return { cell: c.slice(), mesh, glow, home, state: 'in', seen: false, shine: 0, vis: false };
+  });
+  // the falling-in order: floor by floor; within a floor, the pieces whose lowest cube is lower first
+  buildOrder = [...pieces.map(pc => ({ y: pc.lowest, pc })), ...embers.map(e => ({ y: e.cell[1] - 0.01, e }))].sort((a, b) => a.y - b.y);
+  updateTray(); updateScore(); updateWobble(); hint(T('Watch where the embers land', 'Mira dónde caen las brasas'));
   play('timpani_1', 1, 0.7);
 }
-let spawnQueue = [], spawnClock = 0;
+let buildOrder = [], falling = null;
+const glowTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.3, 'rgba(255,160,60,.6)'); gr.addColorStop(1, 'rgba(255,90,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
 
-function spawn(s) {
-  const p = s.p, isEmber = p === EMBER;
-  const mesh = makePiece(p, isEmber ? EMBER_COLOUR : heat(), isEmber ? { res: RES, body: 0.2, halo: 14, core: 3.6 } : { res: RES, body: 0.07 });
-  lineMats.push(mesh.userData.halo.material, mesh.userData.core.material);
-  if (isEmber) {   // embers stay orange over the blue glass (no adding up to white) and show through everything
-    for (const k of ['body', 'halo', 'core']) { const m = mesh.userData[k].material; m.blending = THREE.NormalBlending; m.depthTest = false; m.needsUpdate = true; mesh.userData[k].renderOrder = 10; }
-    mesh.userData.core.material.color.set(0xffb070); mesh.userData.halo.material.color.set(0xff5a00); mesh.userData.body.material.color.set(0xff6a10);
+// ---------- moves
+const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]];   // out sideways, or lift up (never down into the table)
+// can this piece slide out along d? Returns the pieces (and embers, as -2) in the way.
+function blockersOf(pc, d) {
+  const bl = new Set();
+  for (const c of pc.cells) {
+    let [x, y, z] = c;
+    for (;;) {
+      x += d[0]; y += d[1]; z += d[2];
+      if (!inside(x, y, z)) break;
+      const v = grid[idx(x, y, z)];
+      if (v === pc.id || v === -1) continue;
+      bl.add(v); break;
+    }
   }
-  const rad = mesh.userData.radius, dr = Math.max(0, R - 0.5 - Math.min(rad, R) * 0.6) * Math.sqrt(s.rx), da = s.rz * Math.PI * 2;
-  const y = Math.max(top + 3 + rad, 7);
-  const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(dr * Math.cos(da), y, dr * Math.sin(da)).setRotation(s.q)
-    .setLinvel(0, -5, 0).setLinearDamping(0.35).setAngularDamping(isEmber ? 2.5 : 0.9).setCcdEnabled(true));
-  const cols = [];
-  if (isEmber) cols.push(world.createCollider(RAPIER.ColliderDesc.ball(EMBER_R).setDensity(2).setFriction(1).setRestitution(0.05), body));
-  else for (const part of partsOf(p)) {
-    const d = part.box ? RAPIER.ColliderDesc.cuboid(...part.box).setTranslation(...part.at) : RAPIER.ColliderDesc.convexHull(part.hull);
-    if (d) cols.push(world.createCollider(d.setDensity(1).setFriction(0.85).setRestitution(0.04), body));
+  return bl;
+}
+// which way did the finger go? The tower direction whose picture on screen points the same way.
+const _p0 = new THREE.Vector3(), _p1 = new THREE.Vector3();
+function dirFromSwipe(pc, dx, dy) {
+  const len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+  pc.mesh.getWorldPosition(_p0); const s0 = _p0.clone().project(cam);
+  let best = null, bs = -2;
+  for (const d of DIRS) {
+    _p1.set(...d).applyQuaternion(tower.quaternion).add(_p0).project(cam);
+    const sx = (_p1.x - s0.x) * innerWidth / 2, sy = -(_p1.y - s0.y) * innerHeight / 2, sl = Math.hypot(sx, sy);
+    if (sl < 14) continue;   // points straight at you or away: can't be swiped
+    const sc = (sx * ux + sy * uy) / sl;
+    if (sc > bs) { bs = sc; best = d; }
   }
-  const it = { p, mesh, body, cols, isEmber, frozen: false, still: 0, age: 0, home: null, deps: new Set(), moved: false, edges: null, edgeR: rad, flash: 0 };
-  for (const c of cols) colOwner.set(c.handle, it);
-  items.push(it); if (isEmber) { it.state = 'in'; embers.push(it); }
-  scene.add(mesh); sync(it);
+  return bs > 0.45 ? best : null;
 }
-const colOwner = new Map();
-
-function sync(it) { const t = it.body.translation(), q = it.body.rotation(); it.mesh.position.set(t.x, t.y, t.z); it.mesh.quaternion.set(q.x, q.y, q.z, q.w); }
-
-// a piece at rest is frozen: it cannot move or shake. It remembers who it rests on, so it can wake if that goes away.
-function freeze(it) {
-  if (it.frozen) return;
-  for (const c of it.cols) world.contactPairsWith(c, (other) => {
-    const o = colOwner.get(other.handle); if (!o || o === it) return;
-    let touchingNow = false; world.contactPair(c, other, (m) => { if (m.numContacts() > 0) touchingNow = true; });
-    if (!touchingNow) return;
-    if (o.body.translation().y < it.body.translation().y + 0.15) o.deps.add(it); else it.deps.add(o);
-  });
-  it.body.setLinvel({ x: 0, y: 0, z: 0 }, false); it.body.setAngvel({ x: 0, y: 0, z: 0 }, false);
-  it.body.setBodyType(RAPIER.RigidBodyType.Fixed, false);
-  it.frozen = true; it.still = 0; sync(it);
-  it.home = it.home || it.mesh.position.clone();
-  it.restAt = it.mesh.position.clone();
-  if (!it.isEmber) it.edges = worldEdges(it);
+function tryMove(pc, d) {
+  moves++;
+  const bl = blockersOf(pc, d);
+  if (!bl.size) { slideOut(pc, d); addWobble(WOBBLE_MOVE); return true; }
+  // wrong way: it drags, zaps, and shoves what is in the way a little out of line
+  wrongMoves++;
+  zaps++; score += ZAP_PTS; streak = 1; updateScore();
+  const at = pc.mesh.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(...d).applyQuaternion(tower.quaternion).multiplyScalar(0.6));
+  spark(at, heat()); zapSound(); buzz(45); flash(); pop(at, String(ZAP_PTS), '#ff6a6a');
+  const dv = new THREE.Vector3(...d);
+  for (const b of bl) if (b >= 0) { const o = pieces[b]; o.push.addScaledVector(dv, 0.05); o.push.clampLength(0, 0.22); o.flash = 0.35; placePiece(o); }
+  const start = pc.mesh.position.clone();
+  anim.push({ t: 0, dur: 0.32, step: (k) => pc.mesh.position.copy(start).addScaledVector(dv, 0.22 * Math.sin(k * Math.PI)), done: () => placePiece(pc) });
+  message(T('Stuck!', '¡Atorada!'), T('try another way', 'prueba otro lado'));
+  addWobble(WOBBLE_WRONG + WOBBLE_PER_BLOCKER * Math.min(3, bl.size));
+  return false;
 }
-function wake(it) {
-  if (!it.frozen || it.state === 'kept') return;
-  it.frozen = false; it.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); it.body.wakeUp(); it.restAt = it.mesh.position.clone();
+function slideOut(pc, d) {
+  for (const c of pc.cells) grid[idx(...c)] = -1;
+  pc.out = true; if (selected === pc) selected = null;
+  const dv = new THREE.Vector3(...d), start = pc.mesh.position.clone();
+  play('rim_1', 0.7, 0.55); play('strings_D4', 1.5, 0.18); buzz(12);
+  anim.push({ t: 0, dur: 0.55, step: (k) => { pc.mesh.position.copy(start).addScaledVector(dv, 6 * k * k); setOpacity(pc, 1 - k); }, done: () => { pc.mesh.visible = false; } });
+  settle();
+  hint('');
 }
-function worldEdges(it) {
-  it.mesh.updateMatrixWorld(true);
-  const a = edgesOf(it.p), out = new Float32Array(a.length), v = new THREE.Vector3(), m = it.mesh.matrixWorld;
-  for (let i = 0; i < a.length; i += 3) { v.set(a[i], a[i + 1], a[i + 2]).applyMatrix4(m); out[i] = v.x; out[i + 1] = v.y; out[i + 2] = v.z; }
-  return out;
+// pieces left with nothing under them drop down (Jenga: what you take away can let others fall)
+function supported(cells, self) {
+  return cells.some(([x, y, z]) => y === 0 || (grid[idx(x, y - 1, z)] !== -1 && grid[idx(x, y - 1, z)] !== self));
 }
-// distance from a point to the nearest live edge of a piece (and where)
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _ab = new THREE.Vector3(), _c = new THREE.Vector3();
-function edgeDist(it, p, out) {
-  const e = it.edges; let best = 1e9;
-  for (let i = 0; i < e.length; i += 6) {
-    _a.set(e[i], e[i + 1], e[i + 2]); _b.set(e[i + 3], e[i + 4], e[i + 5]); _ab.subVectors(_b, _a);
-    const t = Math.max(0, Math.min(1, _c.subVectors(p, _a).dot(_ab) / Math.max(1e-9, _ab.lengthSq())));
-    _c.copy(_a).addScaledVector(_ab, t); const d = _c.distanceToSquared(p);
-    if (d < best) { best = d; if (out) out.copy(_c); }
+function settle() {
+  let changed = true, guard = 0;
+  while (changed && guard++ < 200) {
+    changed = false;
+    for (const pc of pieces) {
+      if (pc.out || supported(pc.cells, pc.id)) continue;
+      for (const c of pc.cells) grid[idx(...c)] = -1;
+      for (const c of pc.cells) c[1]--;
+      for (const c of pc.cells) grid[idx(...c)] = pc.id;
+      pc.home.y -= 1; pc.dropped = (pc.dropped || 0) + 1; changed = true;
+    }
+    for (const e of embers) {
+      if (e.state !== 'in') continue;
+      const [x, y, z] = e.cell;
+      if (y > 0 && grid[idx(x, y - 1, z)] === -1) { grid[idx(x, y, z)] = -1; e.cell[1]--; grid[idx(x, y - 1, z)] = -2; e.home.y -= 1; changed = true; }
+    }
   }
-  return Math.sqrt(best);
-}
-
-// nearest distance between segment p0-p1 and each live edge of a piece (the tongs' shaft against the wires)
-const _d1 = new THREE.Vector3(), _d2 = new THREE.Vector3(), _r = new THREE.Vector3(), _q1 = new THREE.Vector3(), _q2 = new THREE.Vector3();
-function shaftDist(it, p0, p1, out) {
-  const e = it.edges; let best = 1e9; _d1.subVectors(p1, p0); const a = _d1.lengthSq();
-  for (let i = 0; i < e.length; i += 6) {
-    _a.set(e[i], e[i + 1], e[i + 2]); _d2.set(e[i + 3] - e[i], e[i + 4] - e[i + 1], e[i + 5] - e[i + 2]); _r.subVectors(p0, _a);
-    const b = _d1.dot(_d2), c = _d2.lengthSq(), d = _d1.dot(_r), f = _d2.dot(_r), den = a * c - b * b;
-    let s1 = den > 1e-9 ? Math.max(0, Math.min(1, (b * f - c * d) / den)) : 0, t1 = c > 1e-9 ? (b * s1 + f) / c : 0;
-    if (t1 < 0) { t1 = 0; s1 = Math.max(0, Math.min(1, -d / a)); } else if (t1 > 1) { t1 = 1; s1 = Math.max(0, Math.min(1, (b - d) / a)); }
-    _q1.copy(p0).addScaledVector(_d1, s1); _q2.copy(_a).addScaledVector(_d2, t1); const dd = _q1.distanceToSquared(_q2);
-    if (dd < best) { best = dd; if (out) out.copy(_q2); }
+  let drops = 0;
+  for (const pc of pieces) if (pc.dropped) {
+    drops++; const from = pc.mesh.position.clone(), n = pc.dropped; pc.dropped = 0;
+    anim.push({ t: 0, dur: 0.18 + 0.06 * n, step: (k) => { pc.mesh.position.lerpVectors(from, homeOf(pc), k * k); }, done: () => placePiece(pc) });
   }
-  return Math.sqrt(best);
+  for (const e of embers) if (e.state === 'in' && e.mesh.position.distanceTo(e.home) > 0.01) { const from = e.mesh.position.clone(); anim.push({ t: 0, dur: 0.25, step: (k) => e.mesh.position.lerpVectors(from, e.home, k * k), done: () => {} }); }
+  if (drops) { setTimeout(() => { play('timpani_1', 1.6, 0.35); buzz(30); }, 200); addWobble(WOBBLE_DROP * drops); }
+}
+const homeOf = (pc) => pc.home.clone().add(pc.push);
+function placePiece(pc) { if (!pc.out) pc.mesh.position.copy(homeOf(pc)); }
+function setOpacity(pc, k) { const u = pc.mesh.userData; u.body.material.opacity = 0.12 * k; u.halo.material.opacity = 0.22 * k; u.core.material.opacity = k; }
+
+function addWobble(n) {
+  wobble += n; updateWobble();
+  if (wobble >= maxWobble && phase === 'play') collapse();
+}
+function updateWobble() {
+  const k = Math.min(1, wobble / maxWobble);
+  $('wob').style.width = (k * 100) + '%';
+  $('wob').style.background = k < 0.5 ? 'var(--heat)' : k < 0.8 ? '#ffb02e' : '#ff4a3a';
 }
 
-// ---------- input: arrows turn, one finger aims, two fingers pinch to grip
-const fingers = new Map();
-let held = null, gripping = false, pinch0 = 0, jaw = 1, tipScreen = null, tip = new THREE.Vector3(), tipOn = false;
+// ---------- embers: seen only through holes
+const _ray = new THREE.Raycaster(), _ep = new THREE.Vector3(), _dir = new THREE.Vector3();
+function emberVisible(e) {
+  e.mesh.getWorldPosition(_ep); _dir.subVectors(_ep, cam.position); const dist = _dir.length(); _dir.normalize();
+  _ray.set(cam.position, _dir); _ray.far = dist - 0.25;
+  const occ = pieces.filter(pc => !pc.out && pc.mesh.visible).map(pc => pc.occ);
+  return _ray.intersectObjects(occ, false).length === 0;
+}
+function collect(e) {
+  e.state = 'kept'; kept++; grid[idx(...e.cell)] = -1;
+  const pts = EMBER_PTS * streak; score += pts; keptPts += pts; updateScore(); updateTray();
+  const at = e.mesh.getWorldPosition(new THREE.Vector3());
+  pop(at, '+' + pts + (streak > 1 ? '  x' + streak : ''), '#3dff9a');
+  play('harp_G4', 1, 0.9); setTimeout(() => play('harp_G5', 1 + 0.06 * (streak - 1), 0.7), 110); buzz(25);
+  streak++;
+  scene.attach(e.mesh); const from = e.mesh.position.clone();
+  anim.push({ t: 0, dur: 0.6, step: (k) => { e.mesh.position.lerpVectors(from, cam.position.clone().add(new THREE.Vector3(0, 2, 0)), k * k); e.mesh.scale.setScalar(1 - 0.8 * k); }, done: () => { e.mesh.visible = false; } });
+  message(T('Ember saved!', '¡Brasa salvada!'));
+  settle();
+  if (phase === 'play' && embers.every(x => x.state !== 'in')) { phase = 'ending'; setTimeout(() => showEnd(false), 1300); }
+}
+
+// ---------- the fall: real physics takes over when the wobble is too much
+function collapse() {
+  phase = 'falling'; select(null);
+  message(T('The tower is falling!', '¡Se cae la torre!')); play('timpani_1', 0.6, 1); buzz(220);
+  world = new RAPIER.World({ x: 0, y: -18, z: 0 });
+  world.createCollider(RAPIER.ColliderDesc.cuboid(30, 0.5, 30).setTranslation(0, -0.5, 0).setFriction(0.8));
+  const lean = new THREE.Vector3(Math.cos(leanDir), 0, Math.sin(leanDir)), bodies = [];
+  for (const pc of pieces) {
+    if (pc.out) continue;
+    scene.attach(pc.mesh);
+    const q = pc.mesh.quaternion, p = pc.mesh.position, v = 0.4 + p.y * 0.12;
+    const b = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y, p.z).setRotation(q).setLinvel(lean.x * v, 0, lean.z * v));
+    const min = [0, 1, 2].map(k => Math.min(...pc.cells.map(c => c[k]))), max = [0, 1, 2].map(k => Math.max(...pc.cells.map(c => c[k])));
+    for (const c of pc.cells) world.createCollider(RAPIER.ColliderDesc.cuboid(0.48, 0.48, 0.48).setTranslation(c[0] - (min[0] + max[0]) / 2, c[1] - (min[1] + max[1]) / 2, c[2] - (min[2] + max[2]) / 2).setFriction(0.7).setRestitution(0.1), b);
+    bodies.push([b, pc.mesh]);
+  }
+  for (const e of embers) if (e.state === 'in') {
+    e.state = 'lost'; lost++; scene.attach(e.mesh);
+    const p = e.mesh.position, b = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y, p.z));
+    world.createCollider(RAPIER.ColliderDesc.ball(EMBER.r), b); bodies.push([b, e.mesh]);
+  }
+  updateTray(); falling = bodies;
+  setTimeout(() => showEnd(true), 2600);
+}
+
+// ---------- input: arrows turn; touch a piece and slide; tap a shining ember; drag empty space to turn
 for (const [id, dir] of [['left', -1], ['right', 1]]) {
   const b = $(id);
-  b.addEventListener('pointerdown', (e) => { e.stopPropagation(); b.setPointerCapture(e.pointerId); turnDir = dir; b.classList.add('on'); play('rim_1', dir > 0 ? 1.1 : 0.95, 0.35); });
+  b.addEventListener('pointerdown', (e) => { e.stopPropagation(); b.setPointerCapture(e.pointerId); turnDir = dir; b.classList.add('on'); play('rim_1', dir > 0 ? 1.1 : 0.95, 0.3); });
   const off = () => { if (turnDir === dir) turnDir = 0; b.classList.remove('on'); };
   b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('lostpointercapture', off);
 }
-// tongsHand 'right' = the right hand pulls, the left hand holds the phone: arrows on the LEFT (and the other way round).
-// Chosen in "How to play"; it also switches by itself when 4 of the last 5 tongs touches start clearly on the other side.
-let tongsHand = localStorage.getItem('artifire.hand') || 'right';
+// the arrows sit by the thumb of the hand that holds the phone: away from the hand that pulls the pieces.
+// Chosen in "How to play"; also switches by itself when 4 of the last 5 piece-touches start clearly on the other side.
+let pullHand = localStorage.getItem('artifire.hand') || 'right';
 const handStarts = [];
 function setHand(h, save = true) {
-  tongsHand = h; document.body.classList.toggle('arrows-left', h === 'right'); document.body.classList.toggle('arrows-right', h === 'left');
+  pullHand = h; document.body.classList.toggle('arrows-left', h === 'right'); document.body.classList.toggle('arrows-right', h === 'left');
   if (save) localStorage.setItem('artifire.hand', h);
-  const b = $('handBtn'); if (b) b.textContent = T('Tongs hand: ', 'Mano de las pinzas: ') + (h === 'right' ? T('RIGHT', 'DERECHA') : T('LEFT', 'IZQUIERDA'));
+  $('handBtn').textContent = T('Pulling hand: ', 'Mano que jala: ') + (h === 'right' ? T('RIGHT', 'DERECHA') : T('LEFT', 'IZQUIERDA'));
 }
 function noteHand(x) {
   handStarts.push(x / innerWidth); if (handStarts.length > 5) handStarts.shift();
   if (handStarts.length < 5) return;
   const r = handStarts.filter(v => v > 0.62).length, l = handStarts.filter(v => v < 0.38).length;
-  if (r >= 4 && tongsHand !== 'right') { setHand('right'); handStarts.length = 0; }
-  else if (l >= 4 && tongsHand !== 'left') { setHand('left'); handStarts.length = 0; }
+  if (r >= 4 && pullHand !== 'right') { setHand('right'); handStarts.length = 0; }
+  else if (l >= 4 && pullHand !== 'left') { setHand('left'); handStarts.length = 0; }
 }
-setHand(tongsHand, false);
-const cv = renderer.domElement;
+setHand(pullHand, false);
+
+const cv = renderer.domElement, _ndc = new THREE.Vector2();
+let touch = null;   // { id, x, y, pc, turning, lastX }
+function pickAt(x, y) {
+  // a shining ember first (generous: within 40 px on screen)
+  for (const e of embers) if (e.state === 'in' && e.shine > 0.5) {
+    const v = e.mesh.getWorldPosition(new THREE.Vector3()).project(cam);
+    if (Math.hypot((v.x + 1) / 2 * innerWidth - x, (1 - v.y) / 2 * innerHeight - y) < 40) return { ember: e };
+  }
+  _ndc.set(x / innerWidth * 2 - 1, -(y / innerHeight) * 2 + 1); _ray.setFromCamera(_ndc, cam); _ray.far = 200;
+  const hit = _ray.intersectObjects(pieces.filter(pc => !pc.out).map(pc => pc.occ), false)[0];
+  return hit ? { pc: pieces[hit.object.userData.piece] } : {};
+}
 cv.addEventListener('pointerdown', (e) => {
-  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, mouse: e.pointerType === 'mouse' });
-  if (fingers.size === 1 && e.pointerType !== 'mouse' && phase === 'play') noteHand(e.clientX);
-  if (fingers.size === 2) pinch0 = pinchDist();
-  if (e.pointerType === 'mouse') setGrip(true);
+  if (touch || phase !== 'play') return;
+  const hit = pickAt(e.clientX, e.clientY);
+  if (hit.ember) { collect(hit.ember); return; }
+  touch = { id: e.pointerId, x: e.clientX, y: e.clientY, pc: hit.pc || null, turning: !hit.pc, lastX: e.clientX };
+  if (hit.pc) { select(hit.pc); noteHand(e.clientX); play('rim_1', 1.3, 0.2); }
 });
 cv.addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse' && !fingers.has(e.pointerId)) { tipScreen = { x: e.clientX, y: e.clientY }; return; }   // desktop: hover aims
-  const f = fingers.get(e.pointerId); if (f) { f.x = e.clientX; f.y = e.clientY; }
+  if (!touch || e.pointerId !== touch.id || phase !== 'play') return;
+  if (touch.turning) { theta -= (e.clientX - touch.lastX) * 0.009; touch.lastX = e.clientX; return; }
+  const dx = e.clientX - touch.x, dy = e.clientY - touch.y;
+  if (touch.pc && Math.hypot(dx, dy) > SWIPE_PX) {
+    const pc = touch.pc; touch.pc = null; select(null);
+    const d = dirFromSwipe(pc, dx, dy);
+    if (d) tryMove(pc, d); else message(T('Slide along the tower', 'Desliza a lo largo de la torre'));
+  }
 });
-const up = (e) => {
-  const f = fingers.get(e.pointerId); fingers.delete(e.pointerId);
-  if (f && f.mouse) { setGrip(false); tipScreen = { x: e.clientX, y: e.clientY }; return; }
-  if (fingers.size < 2) setGrip(false);
-  if (fingers.size === 0) { tipScreen = null; fx1.reset(); fy1.reset(); }
-};
+const up = (e) => { if (touch && e.pointerId === touch.id) { touch = null; if (selected) setTimeout(() => { if (!touch) select(null); }, 500); } };
 cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-function oneEuro() {
-  let x = null, dx = 0, tPrev = 0;
-  const alpha = (cut, dt) => { const r = 2 * Math.PI * cut * dt; return r / (r + 1); };
-  return { reset() { x = null; }, f(v, t) {
-    if (x === null) { x = v; tPrev = t; dx = 0; return v; }
-    const dt = Math.max(1 / 240, t - tPrev); tPrev = t;
-    const d = (v - x) / dt; dx += alpha(STEADY.dCutoff, dt) * (d - dx);
-    x += alpha(STEADY.minCutoff + STEADY.beta * Math.abs(dx), dt) * (v - x); return x;
-  } };
-}
-const fx1 = oneEuro(), fy1 = oneEuro();
-function steady(raw) { const t = performance.now() / 1000; return { x: fx1.f(raw.x, t), y: fy1.f(raw.y, t) }; }
-function pinchDist() { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); }
-function readFingers() {
-  const fs = [...fingers.values()];
-  if (!fs.length) return;
-  if (fs[0].mouse) { tipScreen = steady({ x: fs[0].x, y: fs[0].y }); return; }
-  if (fs.length === 1) { tipScreen = steady({ x: fs[0].x, y: fs[0].y - FINGER_LIFT }); jaw = 1; return; }
-  const [a, b] = fs, d = Math.hypot(a.x - b.x, a.y - b.y);
-  tipScreen = steady({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y) - FINGER_LIFT });
-  jaw = Math.max(0, Math.min(1, d / Math.max(80, pinch0)));
-  if (!gripping && (d / pinch0 < 0.62 || d < 60)) setGrip(true);
-  else if (gripping && d / pinch0 > 0.8 && d > 80) setGrip(false);
-}
-function setGrip(on) {
-  if (on === gripping) return; gripping = on;
-  if (on) {
-    if (phase !== 'play' || !tipScreen) return;
-    let best = null, bd = 1e9;
-    for (const e of embers) if (e.state === 'in' || e.state === 'falling') {
-      const d = e.mesh.position.distanceTo(tip), v = e.mesh.position.clone().project(cam);
-      const sd = Math.hypot((v.x + 1) / 2 * innerWidth - tipScreen.x, (1 - v.y) / 2 * innerHeight - tipScreen.y);
-      const near = d < GRAB_WORLD || (sd < GRAB_SCREEN && Math.abs(e.mesh.position.dot(_n)) < 0.6);
-      if (near && d < bd) { bd = d; best = e; }
-    }
-    if (best) grab(best); else play('rim_1', 1.4, 0.25);
-  } else if (held) letGo();
-}
-function grab(e) {
-  held = e; e.state = 'held'; e.frozen = false;
-  e.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
-  grace = new Set(touching); for (const it of items) if (!it.isEmber && it.edges && edgeDist(it, e.mesh.position) < EMBER_ZAP_R + 0.05) grace.add(it);
-  lastEmber.copy(e.mesh.position); hadEmber = e; e.snap = 0.3;
-  play('rim_1', 0.8, 0.6); buzz(15); hint(T('Pull it out, slowly', 'Sácala, despacio'));
-}
-function letGo(slipped) {
-  const e = held; held = null; if (!e) return;
-  e.state = 'falling'; e.still = 0; e.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); e.body.wakeUp();
-  if (slipped) { streak = 1; message(T('It slipped!', '¡Se resbaló!'), T('pull slower', 'jala más despacio')); buzz(60); }
-  hint('');
-}
-
-// ---------- the rules
-function zap(it, at) {
-  if (now - lastZap < ZAP_COOLDOWN) return; lastZap = now;
-  zaps++; score += ZAP_PTS; streak = 1; updateScore();
-  spark(at, heat()); it.flash = 0.3; zapSound(); buzz(40);
-  const f = $('flash'); f.style.opacity = 0.55; setTimeout(() => f.style.opacity = 0, 90);
-  pop(at, String(ZAP_PTS), '#ff6a6a');
-}
-function keep(e) {
-  held = null; e.state = 'kept'; kept++;
-  const pts = EMBER_PTS * streak; score += pts; keptPts += pts; updateScore(); updateTray();
-  pop(e.mesh.position, '+' + pts + (streak > 1 ? '  x' + streak : ''), '#3dff9a');
-  play('harp_G4', 1, 0.9); setTimeout(() => play('harp_G5', 1 + 0.06 * (streak - 1), 0.7), 110); buzz(25);
-  streak++;
-  world.removeRigidBody(e.body); e.fly = 0; e.from = e.mesh.position.clone();
-  message(T('Ember saved!', '¡Brasa salvada!')); hint('');
-  checkEnd();
-}
-function loseEmber(e) {
-  if (e === held) held = null;
-  e.state = 'lost'; lost++; streak = 1; updateTray();
-  e.mesh.setColour(0x3a4660); e.body.setBodyType(RAPIER.RigidBodyType.Fixed, false);
-  play('strings_D4', 0.7, 0.5); buzz(80);
-  message(T('Ember lost', 'Brasa perdida'), T('it fell to the table', 'cayó a la mesa'));
-  checkEnd();
-}
-function checkEnd() {
-  if (phase !== 'play') return;
-  if (embers.every(e => e.state === 'kept' || e.state === 'lost')) { phase = 'ending'; setTimeout(showEnd, 1400); }
-}
-function towerFell() {
-  const moved = items.filter(it => !it.isEmber && it.home && it.mesh.position.distanceTo(it.home) > 1.2).length;
-  return moved >= Math.max(3, items.filter(it => !it.isEmber).length * 0.3);
+function select(pc) {
+  if (selected && !selected.out) { const u = selected.mesh.userData; u.core.material.color.set(selected.tint).lerp(new THREE.Color(0xffffff), 0.35); u.halo.material.opacity = 0.22; u.body.material.opacity = 0.12; }
+  selected = pc;
+  if (pc) { const u = pc.mesh.userData; u.core.material.color.set(0xffffff); u.halo.material.opacity = 0.5; u.body.material.opacity = 0.22; }
 }
 
 // ---------- the loop
-let last = performance.now(), acc = 0;
+let last = performance.now();
+const _leanAxis = new THREE.Vector3(), _leanQ = new THREE.Quaternion();
 function frame(t) {
   const dt = Math.min(0.05, (t - last) / 1000); last = t; now += dt;
-  if (world) {
-    if (phase === 'build') buildStep(dt);
-    readFingers();
-    theta += turnDir * TURN_SPEED * dt;
-    aim();
-    if (held) carry(dt);
-    acc += dt; let n = 0;
-    while (acc >= 1 / 60 && n < 3) { world.step(); acc -= 1 / 60; n++; }
-    if (n === 3) acc = 0;
-    afterStep(dt);
-    if (phase === 'play') { checkZaps(); if (towerFell()) { phase = 'ending'; message(T('The tower fell!', '¡Se cayó la torre!')); play('timpani_1', 0.6, 1); buzz(200); setTimeout(() => showEnd(true), 1800); } }
+  if (phase === 'build') buildStep(dt);
+  theta += turnDir * TURN_SPEED * dt;
+  for (let i = anim.length - 1; i >= 0; i--) { const a = anim[i]; a.t += dt; const k = Math.min(1, a.t / a.dur); a.step(k); if (k >= 1) { anim.splice(i, 1); a.done(); } }
+  // the lean: grows with the wobble, slowly and smoothly (a tower that is about to go, never a tremble)
+  if (!falling) {
+    const lk = Math.pow(Math.min(1, wobble / maxWobble), 1.6) * 0.14;
+    _leanAxis.set(Math.sin(leanDir), 0, -Math.cos(leanDir)); _leanQ.setFromAxisAngle(_leanAxis, lk);
+    tower.quaternion.slerp(_leanQ, Math.min(1, dt * 3));
   }
-  placeCamera(dt); drawTongs(); fx(dt);
+  if (falling && world) { world.step(); for (const [b, m] of falling) { const p = b.translation(), q = b.rotation(); m.position.set(p.x, p.y, p.z); m.quaternion.set(q.x, q.y, q.z, q.w); } }
+  placeCamera(dt); fx(dt);
   renderer.render(scene, cam);
   requestAnimationFrame(frame);
 }
-
+let buildClock = 0;
 function buildStep(dt) {
-  buildT += dt; spawnClock -= dt;
-  if (spawnQueue.length && spawnClock <= 0) { spawn(spawnQueue.shift()); spawnClock = 0.26; }
-  if (!spawnQueue.length && items.every(it => it.frozen)) {
-    for (const w of walls) world.removeCollider(w, false); walls = [];
+  buildT += dt; buildClock -= dt;
+  while (buildOrder.length && buildClock <= 0) {
+    const it = buildOrder.shift(), o = it.pc || it.e, from = o.home.clone().setY(o.home.y + 9);
+    o.mesh.visible = true; o.mesh.position.copy(from);
+    anim.push({ t: 0, dur: 0.38, step: (k) => o.mesh.position.lerpVectors(from, o.home, k * k), done: () => { o.mesh.position.copy(o.home); if (it.e) play('harp_G5', 0.5, 0.25); } });
+    if (it.pc && it.pc.id % 4 === 0) setTimeout(() => play('rim_1', 0.6 + Math.random() * 0.2, 0.18), 380);
+    buildClock += it.e ? 0.3 : 0.075;
+  }
+  if (!buildOrder.length && !anim.length) {
     phase = 'play'; play('timpani_1', 1.2, 0.6);
-    $('lvlSub').textContent = T('rescue the embers', 'rescata las brasas');
-    hint(T('One finger: aim the tongs · Pinch: grip', 'Un dedo: apunta las pinzas · Pellizca: agarra'));
-    if (!localStorage.getItem('artifire.how')) showHow();
+    $('lvlSub').textContent = T('find the embers', 'encuentra las brasas');
+    hint(T('Touch a piece and slide it out', 'Toca una pieza y deslízala hacia fuera'));
+    if (!localStorage.getItem('artifire.how3')) showHow();
   }
 }
-function afterStep(dt) {
-  top = 2;
-  for (const it of items) {
-    if (it.state === 'kept') continue;
-    if (!it.frozen) sync(it);
-    if (it.frozen && it.state !== 'lost') top = Math.max(top, it.mesh.position.y + it.edgeR * 0.6);   // only what stands counts
-    if (it.frozen || it.state === 'lost') continue;
-    // wake whoever rests on me once I have really moved (only they move: the rest of the tower stays frozen)
-    if (it.restAt && !it.movedDeps && it.mesh.position.distanceTo(it.restAt) > 0.05) { it.movedDeps = true; for (const d of it.deps) { d.movedDeps = false; wake(d); } it.deps.clear(); }
-    if (it.state === 'held') continue;
-    it.age += dt;
-    const v = it.body.linvel(), w = it.body.angvel(), sp = Math.hypot(v.x, v.y, v.z) + 0.5 * Math.hypot(w.x, w.y, w.z);
-    if (it.isEmber && it.state === 'falling') {
-      if (it.mesh.position.y < EMBER_R + 0.06 || it.mesh.position.y < -2) { loseEmber(it); continue; }
-    }
-    it.still = sp < 0.12 ? it.still + dt : 0;
-    const settleTime = phase === 'build' ? 0.3 : 0.45;
-    if ((it.still > settleTime || it.body.isSleeping() || (phase === 'build' && it.age > 6)) && it.age > 0.35) {
-      if (it.isEmber && it.state === 'falling') it.state = 'in';
-      it.movedDeps = false; freeze(it);
-    }
-  }
-}
-// the tongs live on the reach plane: through the tower's middle, facing you
-const _n = new THREE.Vector3(), _ray = new THREE.Raycaster(), _plane = new THREE.Plane(), _ndc = new THREE.Vector2();
-function aim() {
-  _n.set(Math.sin(theta), 0, Math.cos(theta)); _plane.set(_n, 0);
-  tipOn = !!tipScreen && phase === 'play';
-  if (!tipOn) return;
-  _ndc.set(tipScreen.x / innerWidth * 2 - 1, -(tipScreen.y / innerHeight) * 2 + 1); _ray.setFromCamera(_ndc, cam);
-  if (!_ray.ray.intersectPlane(_plane, tip)) { tipOn = false; return; }
-  tip.y = Math.max(0.12, tip.y);
-}
-const _to = new THREE.Vector3();
-function carry(dt) {
-  const e = held, p = e.mesh.position;
-  if (!tipOn) { letGo(true); return; }
-  if (e.snap > 0) e.snap -= dt;   // just gripped: it is still jumping into the tongs, it cannot slip yet
-  _to.subVectors(tip, p); const d = _to.length();
-  if (d > SLIP_GAP && !(e.snap > 0)) { letGo(true); return; }
-  const step = Math.min(d, (e.snap > 0 ? EMBER_SPEED * 2 : EMBER_SPEED) * dt); if (d > 1e-6) _to.multiplyScalar(step / d);
-  const np = p.clone().add(_to); np.y = Math.max(EMBER_R + 0.1, np.y);
-  e.body.setNextKinematicTranslation(np); p.copy(np);
-  if (Math.hypot(np.x, np.z) > KEEP_R) keep(e);
-}
-const _hit = new THREE.Vector3(), lastTip = new THREE.Vector3(), lastEmber = new THREE.Vector3(), _st = new THREE.Vector3(), _sb = new THREE.Vector3(), _sc = new THREE.Vector3();
-let hadTip = false, hadEmber = null;
-// the tongs come from your side: a shaft from the tip back out of the tower toward you (what you see on screen is what touches)
-function shaftBase(t, out) {
-  _sc.subVectors(cam.position, t).normalize(); _up.setFromMatrixColumn(cam.matrixWorld, 1);
-  return out.copy(t).addScaledVector(_sc, R * 2 + 1.5).addScaledVector(_up, -1.0);
-}
-function checkZaps() {
-  const now2 = new Set();
-  // swept: test in-between positions too, so a fast move cannot jump over a wire
-  if (tipOn) {
-    const from = hadTip ? lastTip : tip, steps = Math.min(12, Math.max(1, Math.ceil(from.distanceTo(tip) / 0.08)));
-    for (let k = 1; k <= steps; k++) {
-      _st.lerpVectors(from, tip, k / steps); shaftBase(_st, _sb);
-      for (const it of items) {
-        if (it.isEmber || !it.edges || !it.frozen) continue;
-        if (shaftDist(it, _st, _sb, _hit) < TIP_R) { now2.add(it); if (!touching.has(it) && !grace.has(it)) zap(it, _hit); }
-      }
-    }
-    lastTip.copy(tip);
-  }
-  hadTip = tipOn;
-  if (held) {
-    const p = held.mesh.position, from = hadEmber === held ? lastEmber : p, steps = Math.min(12, Math.max(1, Math.ceil(from.distanceTo(p) / 0.08)));
-    for (let k = 1; k <= steps; k++) {
-      _st.lerpVectors(from, p, k / steps);
-      for (const it of items) {
-        if (it.isEmber || !it.edges || !it.frozen) continue;
-        if (it.mesh.position.distanceTo(_st) > it.edgeR + EMBER_ZAP_R + 0.05) continue;
-        if (edgeDist(it, _st, _hit) < EMBER_ZAP_R) { now2.add(it); if (!touching.has(it) && !grace.has(it)) zap(it, _hit); }
-      }
-    }
-    lastEmber.copy(p);
-  }
-  hadEmber = held;
-  for (const g of [...grace]) if (!now2.has(g)) grace.delete(g);
-  touching.clear(); for (const it of now2) touching.add(it);
-}
-
 function placeCamera(dt) {
-  const fit = Math.max(top + 1.5, 7);
-  camTargetY += ((fit * 0.46) - camTargetY) * Math.min(1, dt * 2);
-  const vfov = cam.fov * Math.PI / 180, need = Math.max((fit * 0.62) / Math.tan(vfov / 2), (R + 1.6) / (Math.tan(vfov / 2) * cam.aspect));
-  camDist += (need - camDist) * Math.min(1, dt * 2);
-  const h = camTargetY + camDist * 0.28;
-  cam.position.set(Math.sin(theta) * camDist, h, Math.cos(theta) * camDist); cam.lookAt(0, camTargetY, 0);
-  sheet.position.set(0, fit / 2, 0); sheet.scale.set(R * 2 + 1.2, fit, 1); sheet.lookAt(cam.position.x, fit / 2, cam.position.z);
-  sheet.material.opacity = phase === 'play' ? (tipOn ? 0.07 : 0.03) : 0;
+  const vfov = cam.fov * Math.PI / 180, h = H + 1.2;
+  const need = Math.max((h * 0.6) / Math.tan(vfov / 2), (W * 0.9 + 1.5) / (Math.tan(vfov / 2) * cam.aspect));
+  camDist += (need - camDist) * Math.min(1, dt * 2); camY += (h * 0.45 - camY) * Math.min(1, dt * 2);
+  cam.position.set(Math.sin(theta) * camDist, camY + camDist * 0.3, Math.cos(theta) * camDist); cam.lookAt(0, camY, 0);
 }
-const _up = new THREE.Vector3(), _side = new THREE.Vector3();
-function drawTongs() {
-  tongs.visible = tipOn;
-  if (!tipOn) return;
-  _side.setFromMatrixColumn(cam.matrixWorld, 0); _up.setFromMatrixColumn(cam.matrixWorld, 1);
-  const g = (gripping ? (held ? 0.55 : 0.12) : 1) * Math.max(0.25, jaw);
-  _side.setFromMatrixColumn(cam.matrixWorld, 0); _up.setFromMatrixColumn(cam.matrixWorld, 1); _sc.subVectors(cam.position, tip).normalize();
-  const base = tip.clone().addScaledVector(_up, -2.6).addScaledVector(_sc, 1.2);
-  const tl = tip.clone().addScaledVector(_side, -0.3 * g), tr = tip.clone().addScaledVector(_side, 0.3 * g);
-  const bl = base.clone().addScaledVector(_side, -0.45), br = base.clone().addScaledVector(_side, 0.45);
-  const ml = tl.clone().lerp(bl, 0.35).addScaledVector(_side, -0.12 * g), mr = tr.clone().lerp(br, 0.35).addScaledVector(_side, 0.12 * g);
-  jawGeo.setPositions([bl.x, bl.y, bl.z, ml.x, ml.y, ml.z, ml.x, ml.y, ml.z, tl.x, tl.y, tl.z, br.x, br.y, br.z, mr.x, mr.y, mr.z, mr.x, mr.y, mr.z, tr.x, tr.y, tr.z]);
-  tipDot.position.copy(tip);
-  const z = touching.size > 0;
-  jawCore.material.color.set(z ? 0xff4040 : 0xfff1cc); tipDot.material.color.set(z ? 0xff4040 : 0xffd27a);
-}
+let visClock = 0;
 function fx(dt) {
   const pulse = 0.5 + 0.5 * Math.sin(now * 5);
-  for (const e of embers) {
-    if (e.state === 'kept') {   // fly up and away to the tray
-      e.fly += dt / 0.6; const k = Math.min(1, e.fly);
-      e.mesh.position.lerpVectors(e.from, cam.position.clone().add(new THREE.Vector3(0, 3, 0)), k * k); e.mesh.scale.setScalar(1 - k * 0.8);
-      if (k >= 1) e.mesh.visible = false; continue;
+  visClock -= dt;
+  if (phase === 'play' && visClock <= 0) {
+    visClock = 0.12;
+    for (const e of embers) if (e.state === 'in') {
+      e.vis = emberVisible(e);
+      if (e.vis && !e.seen) { e.seen = true; play('harp_G5', 1.25, 0.6); message(T('An ember!', '¡Una brasa!'), T('tap it to save it', 'tócala para salvarla')); }
     }
-    if (e.state === 'lost') continue;
-    const reach = phase === 'play' && Math.abs(e.mesh.position.dot(_n)) < 0.4;   // on the reach plane: you can grip it
-    e.mesh.userData.halo.material.opacity = (reach ? 0.32 : 0.16) + (reach ? 0.22 : 0.08) * pulse;
-    e.mesh.userData.body.material.opacity = reach ? 0.32 : 0.2;
-    e.mesh.scale.setScalar(reach || e.state === 'held' ? 1.12 + 0.06 * pulse : 1);
   }
-  for (const it of items) if (it.flash > 0) {
-    it.flash -= dt; const k = Math.max(0, it.flash / 0.3);
-    it.mesh.userData.core.material.color.set(heat()).lerp(new THREE.Color(0xffffff), 0.35 + 0.65 * k);
+  for (const e of embers) {
+    if (e.state !== 'in') continue;
+    e.shine += ((e.vis ? 1 : 0) - e.shine) * Math.min(1, dt * 6);
+    e.glow.material.opacity = e.shine * (0.55 + 0.35 * pulse);
+    e.mesh.userData.halo.material.opacity = 0.3 + 0.4 * e.shine * pulse;
+    e.mesh.scale.setScalar(1 + 0.12 * e.shine * pulse);
+  }
+  for (const pc of pieces) if (pc.flash > 0) {
+    pc.flash -= dt; const k = Math.max(0, pc.flash / 0.35);
+    pc.mesh.userData.core.material.color.set(pc.tint).lerp(new THREE.Color(0xff4a3a), k);
   }
   for (let i = sparks.length - 1; i >= 0; i--) {
     const s = sparks[i]; s.life -= dt; const a = s.pts.geometry.attributes.position;
@@ -532,35 +494,36 @@ function fx(dt) {
 function updateScore() { $('pts').textContent = score; }
 function updateTray() {
   const t = $('tray'); t.innerHTML = '';
-  const n = levelSpec(level).embers;
-  for (let i = 0; i < n; i++) { const d = document.createElement('div'); d.className = 'em' + (i < kept ? ' kept' : i < kept + lost ? ' lost' : ''); t.appendChild(d); }
+  for (let i = 0; i < embers.length; i++) { const d = document.createElement('div'); d.className = 'em' + (i < kept ? ' kept' : i < kept + lost ? ' lost' : ''); t.appendChild(d); }
 }
 let msgTimer;
 function message(big, small = '') { const m = $('msg'); m.innerHTML = big + (small ? '<small>' + small + '</small>' : ''); m.classList.add('on'); clearTimeout(msgTimer); msgTimer = setTimeout(() => m.classList.remove('on'), 1300); }
 function hint(s) { $('hint').textContent = s; }
+function flash() { const f = $('flash'); f.style.opacity = 0.55; setTimeout(() => f.style.opacity = 0, 90); }
 function pop(at, text, colour) {
   const v = at.clone().project(cam), el = document.createElement('div'); el.className = 'pop'; el.textContent = text; el.style.color = colour;
   el.style.left = ((v.x + 1) / 2 * innerWidth) + 'px'; el.style.top = ((1 - v.y) / 2 * innerHeight) + 'px'; document.body.appendChild(el);
   requestAnimationFrame(() => { el.style.transform = 'translate(-50%,-160%)'; el.style.opacity = 0; }); setTimeout(() => el.remove(), 850);
 }
 
-function showEnd(fell = false) {
+function showEnd(fell) {
   const rows = [];
-  rows.push([T('Embers kept', 'Brasas salvadas') + ' ' + kept + '/' + embers.length, keptPts, 'plus']);
-  if (zaps) rows.push([T('Zaps', 'Toques') + ' ' + zaps + ' × 30', ZAP_PTS * zaps, 'minus']);
+  rows.push([T('Embers saved', 'Brasas salvadas') + ' ' + kept + '/' + embers.length, keptPts, 'plus']);
+  if (zaps) rows.push([T('Wrong moves', 'Movidas chuecas') + ' ' + zaps + ' × 30', ZAP_PTS * zaps, 'minus']);
   let bonus = 0;
   if (!fell && kept > 0 && zaps === 0) { rows.push([T('CLEAN HANDS', 'MANOS LIMPIAS'), CLEAN_HANDS, 'plus bonus']); bonus += CLEAN_HANDS; }
   if (!fell && kept > 0 && lost === 0) { rows.push([T('NOT ONE LOST', 'NI UNA PERDIDA'), NOT_ONE_LOST, 'plus bonus']); bonus += NOT_ONE_LOST; }
+  if (!fell && kept > 0 && wobble < maxWobble * 0.3) { rows.push([T('STEADY', 'FIRME'), STEADY_HAND, 'plus bonus']); bonus += STEADY_HAND; }
   const total = fell ? 0 : keptPts + ZAP_PTS * zaps + bonus;
   if (fell) rows.push([T('The tower fell: round lost', 'La torre cayó: ronda perdida'), -(keptPts + ZAP_PTS * zaps), 'minus']);
   $('endT').textContent = fell ? T('The tower fell', 'Se cayó la torre') : T('Level ' + level + ' done', 'Nivel ' + level + ' completo');
-  $('totL').textContent = T('Total', 'Total'); $('tot').textContent = '0';
+  $('totL').textContent = T('Total', 'Total') + ' · ' + moves + T(' moves', ' movidas'); $('tot').textContent = '0';
   const box = $('rows'); box.innerHTML = '';
   rows.forEach(([l, v, c], i) => {
     const d = document.createElement('div'); d.className = 'row ' + c; d.innerHTML = '<span>' + l + '</span><span>' + (v > 0 ? '+' : '') + v + '</span>'; box.appendChild(d);
     setTimeout(() => { d.classList.add('on'); play(c.includes('bonus') ? 'harp_G5' : 'rim_1', 1, 0.5); }, 350 + i * 380);
   });
-  const key = 'artifire.best.' + level, best = +(localStorage.getItem(key) || 0), isBest = total > best;
+  const key = 'artifire.best3.' + level, best = +(localStorage.getItem(key) || 0), isBest = total > best;
   if (isBest) localStorage.setItem(key, total);
   setTimeout(() => {
     const t0 = performance.now(); (function count() { const k = Math.min(1, (performance.now() - t0) / 700); $('tot').textContent = Math.round(total * k); if (k < 1) requestAnimationFrame(count); })();
@@ -580,25 +543,25 @@ $('home').onclick = () => { if (history.length > 1) history.back(); else locatio
 function showHow() {
   $('howT').textContent = T('How to play', 'Cómo se juega');
   const steps = [
-    ['◀ ▶', T('<em>Turn the tower</em> with the thumb of the hand that holds the phone. The arrows sit on that side.', '<em>Gira la torre</em> con el pulgar de la mano que sostiene el teléfono. Las flechas están de ese lado.')],
-    ['1', T('<em>One finger</em> moves the tongs. They reach into the tower on the bright sheet facing you.', '<em>Un dedo</em> mueve las pinzas. Entran a la torre por la hoja brillante frente a ti.')],
-    ['2', T('<em>Pinch two fingers</em> near an ember: it jumps into the tongs. Pull it out of the tower, slowly. Open your fingers and it falls.', '<em>Pellizca con dos dedos</em> cerca de una brasa: salta a las pinzas. Sácala de la torre, despacio. Si abres los dedos, se cae.')],
-    ['⚡', T('Every glowing edge is <em>live</em>: touching one zaps you, −30. An ember that falls to the table is lost.', 'Cada borde brillante <em>tiene corriente</em>: si lo tocas, te da un toque, −30. Una brasa que cae a la mesa se pierde.')],
+    ['◀ ▶', T('<em>Turn the tower</em> with the thumb of the hand that holds the phone (or drag empty space).', '<em>Gira la torre</em> con el pulgar de la mano que sostiene el teléfono (o arrastra en un espacio vacío).')],
+    ['☝', T('<em>Touch a piece and slide your finger</em> the way you think it comes out. Right way: it slides out.', '<em>Toca una pieza y desliza el dedo</em> hacia donde crees que sale. Si es por ahí, sale.')],
+    ['⚡', T('Wrong way: it gets <em>stuck</em>, zaps you (−30) and shoves the tower. Every move makes it lean a little more. Too much and it <em>falls</em>.', 'Si no: se <em>atora</em>, te da un toque (−30) y empuja la torre. Cada movida la inclina un poco más. Demasiado y se <em>cae</em>.')],
+    ['🔥', T('The <em>embers are hidden</em> inside. They only shine through a hole you open. <em>Tap a shining ember</em> to save it.', 'Las <em>brasas están escondidas</em> adentro. Solo brillan por un hueco que abras. <em>Toca una brasa que brilla</em> para salvarla.')],
   ];
   $('howSteps').innerHTML = steps.map(([b, p]) => '<div class="step"><b>' + b + '</b><p>' + p + '</p></div>').join('');
   $('howGo').textContent = T('Play', 'A jugar');
-  setHand(tongsHand, false);
-  const ending = $('howEnd'); ending.textContent = T('End this level', 'Terminar este nivel'); ending.style.display = phase === 'play' && localStorage.getItem('artifire.how') ? '' : 'none';
+  setHand(pullHand, false);
+  const ending = $('howEnd'); ending.textContent = T('End this level', 'Terminar este nivel'); ending.style.display = phase === 'play' && localStorage.getItem('artifire.how3') ? '' : 'none';
   $('how').classList.add('on');
 }
-$('howEnd').onclick = () => { $('how').classList.remove('on'); if (phase === 'play') { for (const e of embers) if (e.state === 'in' || e.state === 'falling' || e.state === 'held') { if (e === held) held = null; e.state = 'lost'; lost++; e.mesh.setColour(0x3a4660); } updateTray(); phase = 'ending'; showEnd(); } };
-$('howGo').onclick = () => { $('how').classList.remove('on'); localStorage.setItem('artifire.how', '1'); };
+$('howGo').onclick = () => { $('how').classList.remove('on'); localStorage.setItem('artifire.how3', '1'); };
+$('howEnd').onclick = () => { $('how').classList.remove('on'); if (phase === 'play') { for (const e of embers) if (e.state === 'in') { e.state = 'lost'; lost++; } updateTray(); phase = 'ending'; showEnd(false); } };
 $('help').onclick = showHow;
-$('handBtn').onclick = () => setHand(tongsHand === 'right' ? 'left' : 'right');
+$('handBtn').onclick = () => setHand(pullHand === 'right' ? 'left' : 'right');
 $('ptsLbl').textContent = T('POINTS', 'PUNTOS');
 
 // ---------- go
 await RAPIER.init();
 startLevel(Math.max(1, Math.min(LEVELS, Q.get('level') | 0 || 1)));
 requestAnimationFrame((t) => { last = t; frame(t); });
-window.__game = { get phase() { return phase; }, get items() { return items; }, get embers() { return embers; }, get score() { return score; }, get zaps() { return zaps; }, get kept() { return kept; }, cam, setTheta: (v) => theta = v };
+window.__game = { get phase() { return phase; }, get pieces() { return pieces; }, get embers() { return embers; }, get score() { return score; }, get wobble() { return wobble; }, get moves() { return moves; }, cam, tower, blockersOf, tryMove, DIRS, setTheta: (v) => theta = v, emberVisible };

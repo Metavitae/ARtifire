@@ -8,6 +8,8 @@ canvas{display:block;position:fixed;inset:0}
 #top{top:0;padding:calc(10px + var(--safe-t)) 16px 0;display:grid;grid-template-columns:1fr auto 1fr;align-items:start;gap:8px}
 #lvl{display:flex;flex-direction:column;gap:4px;justify-self:start}
 #lvl b{font:800 12px/1 system-ui;letter-spacing:.22em;color:var(--heat)}
+#lvl .wobble{display:block;width:96px;height:6px;border-radius:3px;background:rgba(127,166,200,.18);overflow:hidden;margin-top:2px}
+#wob{display:block;height:100%;width:0;border-radius:3px;background:var(--heat);transition:width .35s,background .35s}
 #lvl i{font:500 11px/1 system-ui;font-style:normal;color:var(--dim);letter-spacing:.06em}
 #score{justify-self:center;text-align:center}
 #score b{display:block;font:900 34px/1 system-ui;letter-spacing:.02em;text-shadow:0 0 14px var(--heat)}
@@ -48,7 +50,7 @@ body.arrows-right #pad{left:calc(100% - 16px - 164px)}
 <script type="importmap">{"imports":{"three":"./lib/three.module.js"}}</script></head><body>
 <div id="flash"></div>
 <div class="hud" id="top">
-  <div id="lvl"><b id="lvlName"></b><i id="lvlSub"></i></div>
+  <div id="lvl"><b id="lvlName"></b><i id="lvlSub"></i><span class="wobble" aria-label="wobble"><span id="wob"></span></span></div>
   <div id="score"><b id="pts">0</b><i id="ptsLbl"></i></div>
   <div id="tray"></div>
 </div>
