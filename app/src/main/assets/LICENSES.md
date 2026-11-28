@@ -45,3 +45,13 @@ The opening's music is original, made by CC from these recorded instrument sampl
 | shared/roll_1.ogg | Sonic Pi sample set (freesound.org uploaders, collected by Sonic Pi) | https://raw.githubusercontent.com/sonic-pi-net/sonic-pi/main/etc/samples/drum_roll.flac | CC0 1.0 | 2026-11-03 |
 
 Kithe's 3D logo: Kithe's own. three.js r160: MIT licence (c) three.js authors.
+
+## Game (0.2.0)
+Physics: Rapier (@dimforge/rapier3d-compat 0.21.0), Apache License 2.0, (c) Dimforge EURL; licence text in web/lib/RAPIER-LICENSE.txt.
+Game sounds in web/sfx/, copied from ~/SoundPortrait/www/samples (already trimmed there), all CC0 1.0:
+| web/sfx/harp_G4.ogg | VSCO-2-CE (Versilian Studios / Sam Gossner) harp | CC0 1.0 |
+| web/sfx/harp_G5.ogg | VSCO-2-CE harp | CC0 1.0 |
+| web/sfx/timpani_1.ogg | VSCO-2-CE timpani | CC0 1.0 |
+| web/sfx/rim_1.ogg | VSCO-2-CE snare click | CC0 1.0 |
+| web/sfx/strings_D4.ogg | VSCO-2-CE strings | CC0 1.0 |
+The zap's crackle is made in the page from noise (no instrument makes an electric spark).

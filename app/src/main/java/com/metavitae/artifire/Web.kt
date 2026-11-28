@@ -20,6 +20,7 @@ object Web {
         w.setBackgroundColor(Color.rgb(4, 7, 20))
         w.settings.javaScriptEnabled = true
         w.settings.mediaPlaybackRequiresUserGesture = false
+        w.settings.domStorageEnabled = true   // the game keeps best scores and "how to play seen" in localStorage
         w.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? = loader.shouldInterceptRequest(req.url)
         }

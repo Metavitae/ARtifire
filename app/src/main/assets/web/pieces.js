@@ -109,19 +109,60 @@ function merge(gs) {   // join non-indexed parts (shared edges are welded by pos
   const pos = []; for (const g of gs) { const n = g.index ? g.toNonIndexed() : g; pos.push(...n.attributes.position.array); }
   const out = new THREE.BufferGeometry(); out.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); out.computeVertexNormals(); return out;
 }
+function rawGeometry(p) {
+  if (p.kind === 'cubes') return cubesGeo(p.cells);
+  if (p.kind === 'extrude') return extrudeGeo(p);
+  if (p.kind === 'prism') return new THREE.CylinderGeometry(p.r, p.r, p.h, p.sides, 1);
+  if (p.kind === 'ring') return new THREE.TorusGeometry(p.r, p.tube, 5, 8);
+  return solidGeo(p);
+}
+function centreOf(g) { g.computeBoundingBox(); const c = new THREE.Vector3(); g.boundingBox.getCenter(c); return c; }
 export function geometryOf(p) {
-  let g;
-  if (p.kind === 'cubes') g = cubesGeo(p.cells);
-  else if (p.kind === 'extrude') g = extrudeGeo(p);
-  else if (p.kind === 'prism') g = new THREE.CylinderGeometry(p.r, p.r, p.h, p.sides, 1);
-  else if (p.kind === 'ring') g = new THREE.TorusGeometry(p.r, p.tube, 5, 8);
-  else g = solidGeo(p);
-  g.computeBoundingBox(); const c = new THREE.Vector3(); g.boundingBox.getCenter(c); g.translate(-c.x, -c.y, -c.z);   // centred on its middle
+  const g = rawGeometry(p), c = centreOf(g);
+  g.translate(-c.x, -c.y, -c.z);   // centred on its middle
   g.computeBoundingBox(); g.computeBoundingSphere();
   return g;
 }
 
-// ---- the look: see-through body + glowing wire (a wide soft halo under a thin bright core; no screen-wide blur, POCO-safe)
+// ---- physics: each piece as a few convex parts, in the same centred frame as geometryOf (the game's Rapier reads these)
+// { box: [hx,hy,hz], at: [x,y,z] } or { hull: Float32Array of xyz points }
+const partCache = new Map();
+const isConvex = (o) => { let sgn = 0; for (let i = 0; i < o.length; i++) { const a = o[i], b = o[(i + 1) % o.length], c = o[(i + 2) % o.length]; const z = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); if (Math.abs(z) < 1e-9) continue; if (!sgn) sgn = Math.sign(z); else if (Math.sign(z) !== sgn) return false; } return true; };
+export function partsOf(p) {
+  if (partCache.has(p.id)) return partCache.get(p.id);
+  const c = centreOf(rawGeometry(p)), out = [];
+  const hull = (pts) => out.push({ hull: new Float32Array(pts.flatMap(([x, y, z]) => [x - c.x, y - c.y, z - c.z])) });
+  if (p.kind === 'cubes') for (const [x, y, z] of p.cells) out.push({ box: [0.5, 0.5, 0.5], at: [x - c.x, y - c.y, z - c.z] });
+  else if (p.kind === 'extrude') {
+    const slab = (poly) => hull([...poly.map(([x, y]) => [x, y, 0]), ...poly.map(([x, y]) => [x, y, p.depth])]);
+    if (!p.holes && isConvex(p.outline)) slab(p.outline);
+    else {
+      const contour = p.outline.map(([x, y]) => new THREE.Vector2(x, y)), holes = (p.holes || []).map(h => h.map(([x, y]) => new THREE.Vector2(x, y)));
+      const all = [...contour, ...holes.flat()];
+      for (const t of THREE.ShapeUtils.triangulateShape(contour, holes)) slab(t.map(i => [all[i].x, all[i].y]));
+    }
+  } else if (p.kind === 'ring') {   // 8 short tube segments, each convex
+    const N = 8, M = 5;
+    for (let k = 0; k < N; k++) {
+      const pts = [];
+      for (const a of [k / N * Math.PI * 2, (k + 1) / N * Math.PI * 2]) for (let j = 0; j < M; j++) {
+        const b = j / M * Math.PI * 2, rr = p.r + p.tube * Math.cos(b);
+        pts.push([rr * Math.cos(a), rr * Math.sin(a), p.tube * Math.sin(b)]);
+      }
+      hull(pts);
+    }
+  } else {   // prisms and crystals are convex already
+    const a = rawGeometry(p).attributes.position.array, pts = [];
+    for (let i = 0; i < a.length; i += 3) pts.push([a[i], a[i + 1], a[i + 2]]);
+    hull(pts);
+  }
+  partCache.set(p.id, out); return out;
+}
+// the live wire edges (pairs of points, centred frame): the tongs zap when they touch one
+export function edgesOf(p) { return wirePositions(p, geometryOf(p)); }
+
+// ---- the look: see-through body + glowing wire (a wide soft halo under a bright core; no screen-wide blur, POCO-safe)
+// Founder, Nov 28: the wires must be THICKER. Defaults now halo 12 px / core 3.4 px (were 7 / 1.8).
 const wireCache = new Map();
 function wirePositions(p, g) {
   if (wireCache.has(p.id)) return wireCache.get(p.id);
@@ -133,8 +174,8 @@ export function makePiece(p, colour = 0x39c8ff, opts = {}) {
   const body = new THREE.Mesh(g, bodyMat);
   const lg = new LineSegmentsGeometry(); lg.setPositions(wirePositions(p, g));
   const res = opts.res || new THREE.Vector2(innerWidth, innerHeight);
-  const halo = new LineSegments2(lg, new LineMaterial({ color: colour, linewidth: opts.halo ?? 7, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, resolution: res }));
-  const core = new LineSegments2(lg, new LineMaterial({ color: colour, linewidth: opts.core ?? 1.8, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending, resolution: res }));
+  const halo = new LineSegments2(lg, new LineMaterial({ color: colour, linewidth: opts.halo ?? 12, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, resolution: res }));
+  const core = new LineSegments2(lg, new LineMaterial({ color: colour, linewidth: opts.core ?? 3.4, transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending, resolution: res }));
   core.material.color.lerp(new THREE.Color(0xffffff), 0.35);   // the core burns paler than its halo
   grp.add(body, halo, core);
   grp.userData = { piece: p, body, halo, core, size: g.boundingBox.getSize(new THREE.Vector3()), radius: g.boundingSphere.radius };

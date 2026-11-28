@@ -56,7 +56,7 @@ const LAYOUT = [   // id, x, y, z (cells), quarter turns about x, y, z
   ['arch', 0, 8.3, -0.5, 0, 0, 0], ['diamond', 0, 9.75, 0, 0, 0, 0], ['ember', 0, 9.75, 0, 0, 0, 0], ['crystal', 0, 11.4, 0, 0, 0.3, 0]];
 const tower = new THREE.Group(); tower.scale.setScalar(U); tower.position.y = 0.12; table.add(tower);
 const bricks = LAYOUT.map(([id, x, y, z, rx, ry, rz], i) => {
-  const p = byId[id], em = id === 'ember', o = makePiece(p, em ? EMBER_COLOUR : HEAT[0], { res: RES, body: em ? 0.4 : 0.07, halo: em ? 10 : 7, core: em ? 2.2 : 1.7 });
+  const p = byId[id], em = id === 'ember', o = makePiece(p, em ? EMBER_COLOUR : HEAT[0], { res: RES, body: em ? 0.4 : 0.07, halo: em ? 15 : 12, core: em ? 3.8 : 3.2 });
   const g = o.userData; o.rotation.set(rx * Math.PI / 2, ry * Math.PI / 2, rz * Math.PI / 2);
   // geometry is centred; z values above are the back face of extruded pieces, so centre them on the cell
   o.position.set(x, y, p.kind === 'extrude' ? z + p.depth / 2 : z);
