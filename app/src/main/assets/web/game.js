@@ -6,7 +6,9 @@
 // - No tongs: touch a piece and slide your finger the way you think it comes out. Right way: it slides out. Wrong way: it
 //   drags, zaps (-30) and shoves its neighbours. Every move moves the tower a little, wrong ones a lot ("moves and
 //   wobbles are ok as you say"). The tower leans, standing still (never trembling); too much and it falls (real physics).
-// - Tap a shining ember to save it.
+// - Founder, Nov 29: the embers had no reason to exist -> DROPPED. Pure Jenga: the score is how many pieces you pull
+//   before the tower falls. The fire stays in the look: the wires warm from blue to white-hot as the count climbs.
+//   (The ember code is still here, switched off with 0 embers, in case they come back with a reason.)
 import * as THREE from 'three';
 import * as RAPIER from './lib/rapier.mjs';
 import { LineSegments2 } from './lib/LineSegments2.js';
@@ -22,10 +24,11 @@ const Q = new URLSearchParams(location.search);
 // ---------- tuning (numbers get tuned in tests)
 const W = 4;                                   // the tower is W x W cells wide
 const ZAP_PTS = -30, EMBER_PTS = 100, CLEAN_HANDS = 300, NOT_ONE_LOST = 200, STEADY_HAND = 150;
-const WOBBLE_MOVE = 1, WOBBLE_WRONG = 3, WOBBLE_PER_BLOCKER = 2, WOBBLE_DROP = 2;
+const WOBBLE_MOVE = 0.5, WOBBLE_WRONG = 3, WOBBLE_PER_BLOCKER = 2, WOBBLE_DROP = 1;
 const SWIPE_PX = 26;                           // slide this far to make the move
 const TURN_SPEED = 1.5;
-const levelSpec = (n) => ({ h: Math.min(8 + n, 14), embers: Math.min(2 + n, 7), maxWobble: Math.max(12, 26 - 1.5 * (n - 1)), colour: HEAT[Math.min(5, Math.floor((n - 1) / 2))] });
+const levelSpec = (n) => ({ h: 10, embers: 0, maxWobble: 26, colour: HEAT[0] });
+const PULLS_PER_HEAT = 6;   // every 6 pieces pulled, the wires burn one step hotter
 const LEVELS = 12;
 
 // ---------- seeded randomness: the same seed builds the same tower
@@ -151,9 +154,9 @@ function buildTower(r, emberCount) {
 // ---------- the game state
 let world = null, grid, pieces = [], embers = [], phase = 'build', level = 1, seed = 1;
 let theta = 0.65, turnDir = 0, camY = 5, camDist = 18, buildT = 0, now = 0;
-let score = 0, zaps = 0, kept = 0, lost = 0, streak = 1, keptPts = 0, moves = 0, wrongMoves = 0, wobble = 0, maxWobble = 20, leanDir = 0;
+let pulled = 0, heatStage = 0, score = 0, zaps = 0, kept = 0, lost = 0, streak = 1, keptPts = 0, moves = 0, wrongMoves = 0, wobble = 0, maxWobble = 20, leanDir = 0;
 let selected = null, anim = [];   // running animations: { t, dur, step(k), done() }
-const heat = () => levelSpec(level).colour;
+const heat = () => HEAT[heatStage];
 function setHeatCss() { document.documentElement.style.setProperty('--heat', '#' + heat().toString(16).padStart(6, '0')); }
 
 // the hidden-ember trick: every piece also writes an invisible "depth" copy of itself first. Embers are drawn after that
@@ -173,10 +176,10 @@ function clearLevel() {
 function startLevel(n, newSeed = true) {
   clearLevel(); level = n; if (newSeed) seed = (Q.get('seed') | 0) || (Date.now() & 0xffffff);
   const spec = levelSpec(n); H = spec.h; maxWobble = spec.maxWobble;
-  score = 0; zaps = 0; kept = 0; lost = 0; streak = 1; keptPts = 0; moves = 0; wrongMoves = 0; wobble = 0; phase = 'build'; buildT = 0;
+  pulled = 0; heatStage = 0; score = 0; zaps = 0; kept = 0; lost = 0; streak = 1; keptPts = 0; moves = 0; wrongMoves = 0; wobble = 0; phase = 'build'; buildT = 0;
   const r = rng(seed); leanDir = r() * Math.PI * 2;
   setHeatCss(); rim.material.color.set(heat()); marks.material.color.set(heat());
-  $('lvlName').textContent = T('LEVEL ', 'NIVEL ') + n; $('lvlSub').textContent = T('the tower falls into place…', 'la torre cae en su lugar…');
+  $('lvlName').textContent = 'ARTIFIRE'; $('lvlSub').textContent = T('the tower falls into place…', 'la torre cae en su lugar…');
   const built = buildTower(r, spec.embers); grid = built.grid;
   const base = new THREE.Color(heat());
   pieces = built.pieces.map((pl, id) => {
@@ -202,7 +205,7 @@ function startLevel(n, newSeed = true) {
   });
   // the falling-in order: floor by floor; within a floor, the pieces whose lowest cube is lower first
   buildOrder = [...pieces.map(pc => ({ y: pc.lowest, pc })), ...embers.map(e => ({ y: e.cell[1] - 0.01, e }))].sort((a, b) => a.y - b.y);
-  updateTray(); updateScore(); updateWobble(); hint(T('Watch where the embers land', 'Mira dónde caen las brasas'));
+  updateScore(); updateWobble(); hint('');
   play('timpani_1', 1, 0.7);
 }
 let buildOrder = [], falling = null;
@@ -243,12 +246,18 @@ function dirFromSwipe(pc, dx, dy) {
 function tryMove(pc, d) {
   moves++;
   const bl = blockersOf(pc, d);
-  if (!bl.size) { slideOut(pc, d); addWobble(WOBBLE_MOVE); return true; }
+  if (!bl.size) {
+    slideOut(pc, d); pulled++; score = pulled; updateScore();
+    pop(pc.mesh.getWorldPosition(new THREE.Vector3()), '+1', '#3dff9a');
+    const st = Math.min(HEAT.length - 1, Math.floor(pulled / PULLS_PER_HEAT));
+    if (st !== heatStage) { heatStage = st; reheat(); message(T('Hotter!', '¡Más caliente!'), pulled + T(' pieces', ' piezas')); play('harp_G5', 0.9 + 0.08 * st, 0.6); }
+    addWobble(WOBBLE_MOVE); return true;
+  }
   // wrong way: it drags, zaps, and shoves what is in the way a little out of line
   wrongMoves++;
-  zaps++; score += ZAP_PTS; streak = 1; updateScore();
+  zaps++;
   const at = pc.mesh.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(...d).applyQuaternion(tower.quaternion).multiplyScalar(0.6));
-  spark(at, heat()); zapSound(); buzz(45); flash(); pop(at, String(ZAP_PTS), '#ff6a6a');
+  spark(at, heat()); zapSound(); buzz(45); flash();
   const dv = new THREE.Vector3(...d);
   for (const b of bl) if (b >= 0) { const o = pieces[b]; o.push.addScaledVector(dv, 0.05); o.push.clampLength(0, 0.22); o.flash = 0.35; placePiece(o); }
   const start = pc.mesh.position.clone();
@@ -258,6 +267,7 @@ function tryMove(pc, d) {
   return false;
 }
 function slideOut(pc, d) {
+  if (pieces.filter(q => !q.out).length === 1) setTimeout(() => { if (phase === 'play') { phase = 'ending'; message(T('Every piece!', '¡Todas las piezas!')); setTimeout(() => showEnd(false), 1200); } }, 600);
   for (const c of pc.cells) grid[idx(...c)] = -1;
   pc.out = true; if (selected === pc) selected = null;
   const dv = new THREE.Vector3(...d), start = pc.mesh.position.clone();
@@ -293,12 +303,17 @@ function settle() {
     anim.push({ t: 0, dur: 0.18 + 0.06 * n, step: (k) => { pc.mesh.position.lerpVectors(from, homeOf(pc), k * k); }, done: () => placePiece(pc) });
   }
   for (const e of embers) if (e.state === 'in' && e.mesh.position.distanceTo(e.home) > 0.01) { const from = e.mesh.position.clone(); anim.push({ t: 0, dur: 0.25, step: (k) => e.mesh.position.lerpVectors(from, e.home, k * k), done: () => {} }); }
-  if (drops) { setTimeout(() => { play('timpani_1', 1.6, 0.35); buzz(30); }, 200); addWobble(WOBBLE_DROP * drops); }
+  if (drops) { setTimeout(() => { play('timpani_1', 1.6, 0.35); buzz(30); }, 200); addWobble(Math.min(3, WOBBLE_DROP * drops)); }   // one pull can cost at most +3 in drops
 }
 const homeOf = (pc) => pc.home.clone().add(pc.push);
 function placePiece(pc) { if (!pc.out) pc.mesh.position.copy(homeOf(pc)); }
 function setOpacity(pc, k) { const u = pc.mesh.userData; u.body.material.opacity = 0.12 * k; u.halo.material.opacity = 0.22 * k; u.core.material.opacity = k; }
 
+function reheat() {   // the whole tower burns one step hotter
+  const base = new THREE.Color(heat());
+  for (const pc of pieces) { pc.tint = base.clone().lerp(new THREE.Color(0xffffff), 0.08 + 0.22 * ((pc.id * 0.618) % 1)).getHex(); if (!pc.out) pc.mesh.setColour(pc.tint); }
+  setHeatCss(); rim.material.color.set(heat()); marks.material.color.set(heat());
+}
 function addWobble(n) {
   wobble += n; updateWobble();
   if (wobble >= maxWobble && phase === 'play') collapse();
@@ -449,9 +464,9 @@ function buildStep(dt) {
   }
   if (!buildOrder.length && !anim.length) {
     phase = 'play'; play('timpani_1', 1.2, 0.6);
-    $('lvlSub').textContent = T('find the embers', 'encuentra las brasas');
+    $('lvlSub').textContent = T('pull pieces, keep it standing', 'saca piezas sin tirarla');
     hint(T('Touch a piece and slide it out', 'Toca una pieza y deslízala hacia fuera'));
-    if (!localStorage.getItem('artifire.how3')) showHow();
+    if (!localStorage.getItem('artifire.how4')) showHow();
   }
 }
 function placeCamera(dt) {
@@ -491,7 +506,7 @@ function fx(dt) {
 }
 
 // ---------- the screen around the game
-function updateScore() { $('pts').textContent = score; }
+function updateScore() { $('pts').textContent = pulled; }
 function updateTray() {
   const t = $('tray'); t.innerHTML = '';
   for (let i = 0; i < embers.length; i++) { const d = document.createElement('div'); d.className = 'em' + (i < kept ? ' kept' : i < kept + lost ? ' lost' : ''); t.appendChild(d); }
@@ -507,32 +522,23 @@ function pop(at, text, colour) {
 }
 
 function showEnd(fell) {
-  const rows = [];
-  rows.push([T('Embers saved', 'Brasas salvadas') + ' ' + kept + '/' + embers.length, keptPts, 'plus']);
-  if (zaps) rows.push([T('Wrong moves', 'Movidas chuecas') + ' ' + zaps + ' × 30', ZAP_PTS * zaps, 'minus']);
-  let bonus = 0;
-  if (!fell && kept > 0 && zaps === 0) { rows.push([T('CLEAN HANDS', 'MANOS LIMPIAS'), CLEAN_HANDS, 'plus bonus']); bonus += CLEAN_HANDS; }
-  if (!fell && kept > 0 && lost === 0) { rows.push([T('NOT ONE LOST', 'NI UNA PERDIDA'), NOT_ONE_LOST, 'plus bonus']); bonus += NOT_ONE_LOST; }
-  if (!fell && kept > 0 && wobble < maxWobble * 0.3) { rows.push([T('STEADY', 'FIRME'), STEADY_HAND, 'plus bonus']); bonus += STEADY_HAND; }
-  const total = fell ? 0 : keptPts + ZAP_PTS * zaps + bonus;
-  if (fell) rows.push([T('The tower fell: round lost', 'La torre cayó: ronda perdida'), -(keptPts + ZAP_PTS * zaps), 'minus']);
-  $('endT').textContent = fell ? T('The tower fell', 'Se cayó la torre') : T('Level ' + level + ' done', 'Nivel ' + level + ' completo');
-  $('totL').textContent = T('Total', 'Total') + ' · ' + moves + T(' moves', ' movidas'); $('tot').textContent = '0';
+  const rows = [[T('Pieces pulled', 'Piezas sacadas'), pulled, 'plus'], [T('Wrong moves', 'Movidas chuecas'), wrongMoves, 'minus']];
+  $('endT').textContent = fell ? T('The tower fell', 'Se cayó la torre') : T('Round over', 'Ronda terminada');
+  $('totL').textContent = T('Score', 'Puntos'); $('tot').textContent = '0';
   const box = $('rows'); box.innerHTML = '';
   rows.forEach(([l, v, c], i) => {
-    const d = document.createElement('div'); d.className = 'row ' + c; d.innerHTML = '<span>' + l + '</span><span>' + (v > 0 ? '+' : '') + v + '</span>'; box.appendChild(d);
-    setTimeout(() => { d.classList.add('on'); play(c.includes('bonus') ? 'harp_G5' : 'rim_1', 1, 0.5); }, 350 + i * 380);
+    const d = document.createElement('div'); d.className = 'row ' + c; d.innerHTML = '<span>' + l + '</span><span>' + v + '</span>'; box.appendChild(d);
+    setTimeout(() => { d.classList.add('on'); play('rim_1', 1, 0.5); }, 350 + i * 380);
   });
-  const key = 'artifire.best3.' + level, best = +(localStorage.getItem(key) || 0), isBest = total > best;
-  if (isBest) localStorage.setItem(key, total);
+  const key = 'artifire.jenga.best', best = +(localStorage.getItem(key) || 0), isBest = pulled > best;
+  if (isBest) localStorage.setItem(key, pulled);
   setTimeout(() => {
-    const t0 = performance.now(); (function count() { const k = Math.min(1, (performance.now() - t0) / 700); $('tot').textContent = Math.round(total * k); if (k < 1) requestAnimationFrame(count); })();
-    $('best').textContent = isBest && total > 0 ? T('NEW BEST', 'NUEVO RÉCORD') : best ? T('best ', 'récord ') + best : '';
-    if (isBest && total > 0) play('harp_G5', 1.5, 0.8);
+    const t0 = performance.now(); (function count() { const k = Math.min(1, (performance.now() - t0) / 700); $('tot').textContent = Math.round(pulled * k); if (k < 1) requestAnimationFrame(count); })();
+    $('best').textContent = isBest && pulled > 0 ? T('NEW BEST', 'NUEVO RÉCORD') : best ? T('best ', 'récord ') + best : '';
+    if (isBest && pulled > 0) play('harp_G5', 1.5, 0.8);
   }, 350 + rows.length * 380);
-  const nx = $('next'); nx.style.display = !fell && level < LEVELS ? '' : 'none';
-  nx.textContent = T('Next level, hotter', 'Siguiente nivel, más caliente');
-  $('again').textContent = fell ? T('Try again', 'Otra vez') : T('A new tower', 'Otra torre');
+  $('next').style.display = 'none';
+  $('again').textContent = T('A new tower', 'Otra torre'); $('again').classList.remove('sec');
   $('home').textContent = T('Home', 'Inicio');
   $('end').classList.add('on');
 }
@@ -545,20 +551,20 @@ function showHow() {
   const steps = [
     ['◀ ▶', T('<em>Turn the tower</em> with the thumb of the hand that holds the phone (or drag empty space).', '<em>Gira la torre</em> con el pulgar de la mano que sostiene el teléfono (o arrastra en un espacio vacío).')],
     ['☝', T('<em>Touch a piece and slide your finger</em> the way you think it comes out. Right way: it slides out.', '<em>Toca una pieza y desliza el dedo</em> hacia donde crees que sale. Si es por ahí, sale.')],
-    ['⚡', T('Wrong way: it gets <em>stuck</em>, zaps you (−30) and shoves the tower. Every move makes it lean a little more. Too much and it <em>falls</em>.', 'Si no: se <em>atora</em>, te da un toque (−30) y empuja la torre. Cada movida la inclina un poco más. Demasiado y se <em>cae</em>.')],
-    ['🔥', T('The <em>embers are hidden</em> inside. They only shine through a hole you open. <em>Tap a shining ember</em> to save it.', 'Las <em>brasas están escondidas</em> adentro. Solo brillan por un hueco que abras. <em>Toca una brasa que brilla</em> para salvarla.')],
+    ['⚡', T('Wrong way: it gets <em>stuck</em>, zaps and shoves the tower. Every move makes it lean a little more, wrong ones a lot. Too much and it <em>falls</em>.', 'Si no: se <em>atora</em>, da un toque y empuja la torre. Cada movida la inclina un poco, las chuecas mucho. Demasiado y se <em>cae</em>.')],
+    ['🔥', T('Every piece you pull is <em>one point</em>, and the tower burns hotter. <em>How many before it falls?</em>', 'Cada pieza que sacas es <em>un punto</em>, y la torre arde más. <em>¿Cuántas antes de que se caiga?</em>')],
   ];
   $('howSteps').innerHTML = steps.map(([b, p]) => '<div class="step"><b>' + b + '</b><p>' + p + '</p></div>').join('');
   $('howGo').textContent = T('Play', 'A jugar');
   setHand(pullHand, false);
-  const ending = $('howEnd'); ending.textContent = T('End this level', 'Terminar este nivel'); ending.style.display = phase === 'play' && localStorage.getItem('artifire.how3') ? '' : 'none';
+  const ending = $('howEnd'); ending.textContent = T('End this round', 'Terminar esta ronda'); ending.style.display = phase === 'play' && localStorage.getItem('artifire.how4') ? '' : 'none';
   $('how').classList.add('on');
 }
-$('howGo').onclick = () => { $('how').classList.remove('on'); localStorage.setItem('artifire.how3', '1'); };
-$('howEnd').onclick = () => { $('how').classList.remove('on'); if (phase === 'play') { for (const e of embers) if (e.state === 'in') { e.state = 'lost'; lost++; } updateTray(); phase = 'ending'; showEnd(false); } };
+$('howGo').onclick = () => { $('how').classList.remove('on'); localStorage.setItem('artifire.how4', '1'); };
+$('howEnd').onclick = () => { $('how').classList.remove('on'); if (phase === 'play') { phase = 'ending'; showEnd(false); } };
 $('help').onclick = showHow;
 $('handBtn').onclick = () => setHand(pullHand === 'right' ? 'left' : 'right');
-$('ptsLbl').textContent = T('POINTS', 'PUNTOS');
+$('ptsLbl').textContent = T('PIECES', 'PIEZAS');
 
 // ---------- go
 await RAPIER.init();
