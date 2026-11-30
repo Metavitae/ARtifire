@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- a short buzz when the tongs get zapped or an ember is saved -->
+    <!-- a short buzz when a piece is stuck or the tower falls -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- the camera picture for Google AR (the tower on a real table); never recorded or sent anywhere -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -9,15 +12,15 @@
         android:label="ARtifire"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <!-- "Kithe presents ARtifire": plays at every open of the app, a tap skips it -->
-        <activity android:name=".IntroActivity" android:exported="true" android:screenOrientation="portrait"
+        <!-- Google AR where the phone has it (8T); the POCO plays on the tower's own stage -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+        <!-- one screen, no opening (founder Nov 29: "Presentation is gone"): the tower building itself is the show -->
+        <activity android:name=".GameActivity" android:exported="true" android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".HomeActivity" android:exported="true" android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:launchMode="singleTask" />
     </application>
 </manifest>

@@ -10,8 +10,8 @@ android {
         applicationId = "com.metavitae.artifire"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.5.0"
     }
     // Test-only key (not a release key) kept in the repo so every CI build installs over the last one.
     signingConfigs {
@@ -26,11 +26,11 @@ android {
     buildFeatures { buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    androidResources { noCompress += listOf("js", "html") }
+    androidResources { noCompress += listOf("ogg") }
 }
 
 dependencies {
     implementation(project(":kithe-link"))
-    // the 3D pages are ES modules: served from https://appassets.androidplatform.net so imports work
-    implementation("androidx.webkit:webkit:1.11.0")
+    // 0.5.0: the tower stands on a real table (founder Nov 29: "We need to see it in AR"); same Google AR as PONGAR
+    implementation("com.google.ar:core:1.44.0")
 }
