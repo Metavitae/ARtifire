@@ -38,7 +38,8 @@ import kotlin.math.sqrt
  */
 class Stage(private val a: GameActivity, val arOn: Boolean) : GLSurfaceView.Renderer {
     companion object {
-        const val CELL = 0.03f          // one cube = 3 cm: a 10-floor tower is 30 cm tall, 12 cm wide
+        /** 12-01 (founder: "is it scalable like SSGP?"): the tower's height in metres, pinch to change it (SSGP's way) */
+        const val SIZE_DEFAULT = 0.30f; const val SIZE_MIN = 0.15f; const val SIZE_MAX = 60f
         const val BUILD_S = 2.6f
     }
 
@@ -46,6 +47,13 @@ class Stage(private val a: GameActivity, val arOn: Boolean) : GLSurfaceView.Rend
     private val touches = ConcurrentLinkedQueue<FloatArray>()   // kind (0 down, 1 move, 2 up), x, y
     fun touch(kind: Int, x: Float, y: Float) { touches.add(floatArrayOf(kind.toFloat(), x, y)) }
     @Volatile private var againAsked = false
+    /** 12-01 founder: "we don't need the arrows beyond easy mode": Easy shows the ways out, Normal doesn't */
+    @Volatile var easy = false
+    /** the tower's height in metres (AR); one cube = sizeM / floors */
+    @Volatile var sizeM = SIZE_DEFAULT
+    private val CELL get() = sizeM / tower.h
+    /** the POCO's own stage: pinch walks closer or further */
+    @Volatile var orbitZoom = 1f
     fun again() { againAsked = true }
 
     // ---------------------------------------------------------------- the game
@@ -265,6 +273,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean) : GLSurfaceView.Rend
         while (true) {
             val t = touches.poll() ?: break
             val kind = t[0].toInt(); val x = t[1]; val y = t[2]
+            if (kind == 3) { downOn = null; continue }   // a second finger: a pinch, not a pull
             if (phase != Phase.PLAY) { if (!arOn) orbitTouch(kind, x, y); continue }
             when (kind) {
                 0 -> {
@@ -403,7 +412,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean) : GLSurfaceView.Rend
     // ---------------------------------------------------------------- the POCO: its own stage, drag to walk around
     private fun orbitFrame(): Boolean {
         Matrix.perspectiveM(proj, 0, 48f, w / h.toFloat(), 0.02f, 20f)
-        val r = 0.95f; val ty = tower.h * CELL * 0.45f
+        val r = 0.95f / orbitZoom; val ty = tower.h * CELL * 0.45f
         val ex = r * cos(orbitPitch) * sin(orbitYaw); val ey = ty + r * sin(orbitPitch); val ez = r * cos(orbitPitch) * cos(orbitYaw)
         Matrix.setLookAtM(viewM, 0, ex, ey, ez, 0f, ty, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0)
@@ -421,7 +430,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean) : GLSurfaceView.Rend
         if (f.timestamp != 0L) drawCamera()
         val cam = f.camera
         val tracking = cam.trackingState == TrackingState.TRACKING
-        if (tracking) { cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(proj, 0, 0.03f, 50f); Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0) }
+        if (tracking) { cam.getViewMatrix(viewM, 0); cam.getProjectionMatrix(proj, 0, 0.03f, 200f); Matrix.multiplyMM(vp, 0, proj, 0, viewM, 0) }
 
         if (phase == Phase.PLACING) {
             if (!tracking) { a.hint(GameActivity.H_SEARCH); return false }
@@ -530,7 +539,7 @@ class Stage(private val a: GameActivity, val arOn: Boolean) : GLSurfaceView.Rend
             lines(l.vbo, l.verts, col, base, 1f, if (l === pk || l.flash > 0f) 0f else 1f)
         }
         // arrows: the ways the touched piece comes out
-        if (pk != null && phase == Phase.PLAY && !pk.pc.out) {
+        if (easy && pk != null && phase == Phase.PLAY && !pk.pc.out) {
             val segs = ArrayList<FloatArray>()
             for (d in pickedDirs) {
                 val e = pk.half; val reach = abs(d[0]) * e[0] + abs(d[1]) * e[1] + abs(d[2]) * e[2]

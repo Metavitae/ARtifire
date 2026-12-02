@@ -69,6 +69,8 @@ class GameActivity : Activity() {
         if (started) return
         started = true
         val s = Stage(this, arOn); stage = s
+        s.easy = prefs.getBoolean("easy", false); s.sizeM = prefs.getFloat("sizeM", Stage.SIZE_DEFAULT)
+        diary("mode ${if (s.easy) "Easy (arrows)" else "Normal (no arrows)"} · tower ${"%.2f".format(java.util.Locale.US, s.sizeM)} m")
         glv = GLSurfaceView(this).apply {
             setEGLContextClientVersion(2); preserveEGLContextOnPause = true
             setEGLConfigChooser(8, 8, 8, 8, 16, 0)
@@ -114,11 +116,33 @@ class GameActivity : Activity() {
     private fun touch(e: MotionEvent) {
         val s = stage ?: return
         if (endCard.visibility == View.VISIBLE || howCard.visibility == View.VISIBLE) return
+        // two fingers = pinch: in AR the tower's size (like SSGP), on the POCO's stage walk closer or further
+        if (e.pointerCount >= 2) {
+            val d = kotlin.math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+            when (e.actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> { s.touch(3, 0f, 0f); pinchD = d; pinchFrom = if (arOn) s.sizeM else s.orbitZoom; pinching = true }
+                MotionEvent.ACTION_MOVE -> if (pinching && pinchD > 10f) {
+                    val k = d / pinchD
+                    if (arOn) { s.sizeM = (pinchFrom * k * k).coerceIn(Stage.SIZE_MIN, Stage.SIZE_MAX); sizeHint(s.sizeM) }
+                    else s.orbitZoom = (pinchFrom * k).coerceIn(0.5f, 3f)
+                }
+                MotionEvent.ACTION_POINTER_UP -> { pinching = false; if (arOn) { prefs.edit().putFloat("sizeM", s.sizeM).apply(); diary("tower size ${"%.2f".format(java.util.Locale.US, s.sizeM)} m") } }
+            }
+            return
+        }
+        if (pinching) { if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) pinching = false; return }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> s.touch(0, e.x, e.y)
             MotionEvent.ACTION_MOVE -> s.touch(1, e.x, e.y)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> s.touch(2, e.x, e.y)
         }
+    }
+    private var pinchD = 0f; private var pinchFrom = 1f; private var pinching = false
+    private val hideSize = Runnable { showHint(lastHint) }
+    private fun sizeHint(m: Float) {
+        hintView.text = T("Tower ", "Torre de ") + (if (m < 1f) "${(m * 100).toInt()} cm" else "%.1f m".format(java.util.Locale.US, m)) + T(" tall", " de alto")
+        hintView.visibility = View.VISIBLE
+        hintView.removeCallbacks(hideSize); hintView.postDelayed(hideSize, 1200)
     }
 
     // ---------------------------------------------------------------- from the game (GL thread)
@@ -138,7 +162,8 @@ class GameActivity : Activity() {
             H_SEARCH -> T("Point at a table and move the phone slowly", "Apunta a una mesa y mueve el teléfono despacio")
             H_TAP -> T("Tap to build the tower here", "Toca para levantar la torre aquí")
             H_LOST -> T("Lost the table: point back at it", "Se perdió la mesa: apunta de nuevo")
-            else -> if (playing && !firstPull) T("Touch a piece · slide it the way an arrow shows", "Toca una pieza · deslízala hacia una flecha") else null
+            else -> if (playing && !firstPull) (if (stage?.easy == true) T("Touch a piece · slide it the way an arrow shows", "Toca una pieza · deslízala hacia una flecha")
+                     else T("Touch a piece · slide it the way it can come out", "Toca una pieza · deslízala por donde pueda salir")) else null
         }
         hintView.text = t ?: ""; hintView.visibility = if (t == null) View.GONE else View.VISIBLE
     }
@@ -159,31 +184,47 @@ class GameActivity : Activity() {
 
     fun onOver(fell: Boolean, pulled: Int) = runOnUiThread {
         playing = false; showHint(H_NONE)
-        val best = prefs.getInt("best", 0); val isBest = pulled > best
-        if (isBest) prefs.edit().putInt("best", pulled).apply()
+        val key = if (stage?.easy == true) "best_easy" else "best"
+        val best = prefs.getInt(key, 0); val isBest = pulled > best
+        if (isBest) prefs.edit().putInt(key, pulled).apply()
         endCard.removeAllViews()
         endCard.addView(text(if (fell) T("It fell", "Se cayó") else T("Every piece!", "¡Todas las piezas!"), 16f, Color.argb(200, 255, 255, 255)))
         endCard.addView(text(pulled.toString(), 64f, Color.WHITE, light = true).apply { setShadowLayer(22f, 0f, 0f, Color.rgb(255, 154, 46)) })
-        endCard.addView(text(T("pieces pulled", "piezas sacadas"), 14f, Color.argb(170, 255, 255, 255)))
+        endCard.addView(text(T("pieces pulled", "piezas sacadas") + (if (stage?.easy == true) T(" · Easy", " · Fácil") else ""), 14f, Color.argb(170, 255, 255, 255)))
         endCard.addView(text(if (isBest) T("New best!", "¡Nuevo récord!") else T("Best ", "Récord ") + best, 15f, if (isBest) Color.rgb(255, 214, 120) else Color.argb(200, 255, 255, 255)).apply { setPadding(0, dp(12), 0, dp(18)) })
         endCard.addView(button(T("Again", "Otra vez")) { endCard.visibility = View.GONE; stage?.again() })
         endCard.alpha = 0f; endCard.visibility = View.VISIBLE; endCard.animate().alpha(1f).setStartDelay(250).setDuration(300).start()
     }
 
+    private fun pullLine() = if (stage?.easy == true) T("Touch a piece, slide it out the way an arrow shows.", "Toca una pieza y deslízala hacia una flecha.")
+        else T("Touch a piece, slide it out the way it can go. No arrows: look at what holds it.", "Toca una pieza y deslízala por donde pueda salir. Sin flechas: mira qué la sostiene.")
     private fun showHow() {
         howCard.removeAllViews()
         howCard.addView(text("ARtifire", 22f, Color.WHITE).apply { letterSpacing = 0.12f })
         val lines = if (arOn) listOf(
             T("Point at a table, tap: the tower builds itself.", "Apunta a una mesa y toca: la torre se levanta sola."),
             T("Walk around it. The pieces inside show through.", "Camina a su alrededor. Las piezas de adentro se ven."),
-            T("Touch a piece, slide it out the way an arrow shows.", "Toca una pieza y deslízala hacia una flecha."),
+            pullLine(),
+            T("Pinch with two fingers: a smaller or a giant tower.", "Pellizca con dos dedos: una torre más chica o gigante."),
             T("Wrong way: stuck, and the tower leans. Too much: it falls.", "Lado equivocado: se atora y la torre se inclina. Demasiado: se cae."))
         else listOf(
-            T("Drag the empty space to walk around the tower.", "Arrastra el espacio vacío para rodear la torre."),
-            T("Touch a piece, slide it out the way an arrow shows.", "Toca una pieza y deslízala hacia una flecha."),
+            T("Drag the empty space to walk around the tower. Pinch to come closer.", "Arrastra el espacio vacío para rodear la torre. Pellizca para acercarte."),
+            pullLine(),
             T("Wrong way: stuck, and the tower leans. Too much: it falls.", "Lado equivocado: se atora y la torre se inclina. Demasiado: se cae."))
         for (l in lines) howCard.addView(text(l, 15f, Color.argb(225, 255, 255, 255)).apply { setPadding(0, dp(10), 0, 0) })
         howCard.addView(text(T("Pull as many as you can.", "Saca todas las que puedas."), 15f, Color.rgb(57, 200, 255)).apply { setPadding(0, dp(14), 0, dp(18)) })
+        // Easy (arrows) or Normal (none): two pills, the chosen one lit
+        val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(16)) }
+        for ((isEasy, label) in listOf(false to T("Normal", "Normal"), true to T("Easy · arrows", "Fácil · flechas"))) {
+            val on = (stage?.easy ?: false) == isEasy
+            modes.addView(TextView(this).apply {
+                text = label; textSize = 14f; gravity = Gravity.CENTER; setPadding(dp(16), dp(8), dp(16), dp(8))
+                setTextColor(if (on) Color.WHITE else Color.argb(170, 255, 255, 255))
+                background = pill(if (on) Color.argb(150, 57, 200, 255) else Color.argb(60, 4, 7, 20), Color.argb(if (on) 230 else 90, 57, 200, 255))
+                setOnClickListener { stage?.easy = isEasy; prefs.edit().putBoolean("easy", isEasy).apply(); diary("mode ${if (isEasy) "Easy (arrows)" else "Normal (no arrows)"}"); showHow() }
+            }, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        howCard.addView(modes)
         howCard.addView(button(T("Play", "Jugar")) { howCard.visibility = View.GONE; prefs.edit().putBoolean("how5", true).apply() })
         howCard.visibility = View.VISIBLE
     }
